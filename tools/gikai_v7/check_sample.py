@@ -101,7 +101,11 @@ def main() -> int:
     cover = next(p["no"] for p in work.pages if p["section"] == layout.COVER)
     gyosei = next(p["no"] for p in work.pages if p["section"] == layout.GYOSEI)
     ippan = next(p["no"] for p in work.pages if p["section"] == layout.IPPAN)
-    work.place_photo(cover, "架空の表紙.png", Rect(0, 0, 1, 1))
+    # 表紙写真は「表紙」の手順と同じく set_cover_photo で入れる（写真の手順からは置けない）
+    data["cover"]["photo"] = work.set_cover_photo(work.folder / "写真" / "架空の表紙.png",
+                                                  data["cover"].get("photo_caption", ""))
+    work.save_items(data)
+    assert work.pages[cover - 1]["form"]["photo"].endswith("架空の表紙.png"), "表紙写真が紙面に入っていない"
     # 特大の写真を置き、まわりの本文がよけて流れるかを見る。
     # 画面でクリックしたときと同じく、置けない所なら近くへ寄せる。
     for page_no, name, size, rect in ((gyosei, "架空の特大.png", "特大", Rect(1, 0, 1, 1)),

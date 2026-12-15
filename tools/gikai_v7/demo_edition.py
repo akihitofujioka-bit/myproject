@@ -57,9 +57,11 @@ def main() -> int:
         (work.folder / "写真" / name).write_bytes(samples._png(*size))
     cover = next(p["no"] for p in work.pages if p["section"] == layout.COVER)
     gyosei = next(p["no"] for p in work.pages if p["section"] == layout.GYOSEI)
-    work.place_photo(cover, "架空の表紙.png", Rect(0, 0, 1, 1))
-    part = next(i for i, value in enumerate(work.parts(cover)) if value.kind == "写真")
-    work.set_photo_caption(cover, part, "架空の春まつりの様子")
+    # 表紙写真は「表紙」の手順と同じく set_cover_photo で入れる（写真の手順からは置けない）
+    data["cover"]["photo_caption"] = "架空の春まつりの様子"
+    data["cover"]["photo"] = work.set_cover_photo(work.folder / "写真" / "架空の表紙.png",
+                                                  data["cover"]["photo_caption"])
+    work.save_items(data)
     sample = compose.photo_rect(work.geometry, "中", 0, 0)
     work.place_photo(gyosei, "架空の行政報告.png",
                      Rect(0, work.geometry.lines_per_dan - sample.line_span, 1, 1))
