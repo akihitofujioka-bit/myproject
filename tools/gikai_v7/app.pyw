@@ -432,6 +432,50 @@ class App:
         value = self.data.setdefault("cover", {})
         self._entry("写真の説明", value.get("photo_caption", ""), lambda v: value.__setitem__("photo_caption", v))
         self._text("特集の題名", value.get("feature_titles", ""), lambda v: value.__setitem__("feature_titles", v), 4)
+        self._cover_photo_row(value)
+
+    def _cover_photo_row(self, value: dict) -> None:
+        """表紙写真は、この「表紙」の手順だけで選ぶ・外す（「写真」の手順では表紙に置けない）。"""
+        row = ttk.Frame(self.inner)
+        row.pack(fill="x", pady=(10, 3))
+        ttk.Label(row, text="表紙写真", width=20).pack(side="left")
+        if not self.work:
+            ttk.Label(row, text="先に号を作るか開いてください。").pack(side="left")
+            return
+        current = ttk.Label(row, text="")
+
+        def show() -> None:
+            name = self.work.cover_photo()
+            current.configure(text=name or "（まだ選んでいません）")
+
+        def set_photo(path) -> None:
+            for getter in self.getters:   # いま書いている「写真の説明」も一緒に入れる
+                getter()
+            try:
+                name = self.work.set_cover_photo(Path(path) if path else None,
+                                                 value.get("photo_caption", ""))
+            except Exception as error:
+                messagebox.showerror("表紙写真を入れられません", str(error), parent=self.root)
+                return
+            value["photo"] = name
+            self.save(silent=True)
+            show()
+            self.fit_label.configure(text=("表紙写真を入れました: " + name) if name else "表紙写真を外しました")
+
+        def choose() -> None:
+            path = filedialog.askopenfilename(parent=self.root, title="表紙写真を選ぶ",
+                                              filetypes=[("画像", "*.png *.jpg *.jpeg")])
+            if path:
+                set_photo(path)
+
+        ttk.Button(row, text="表紙写真を選ぶ", command=choose).pack(side="left")
+        ttk.Button(row, text="外す", command=lambda: set_photo(None)).pack(side="left", padx=4)
+        current.pack(side="left", padx=8)
+        show()
+        ttk.Label(self.inner, text=("表紙の写真は、ここでだけ選び直したり外したりできます。"
+                                    "写真の説明は上の「写真の説明」が紙面に出ます。"
+                                    "選んだ写真は号の「写真」フォルダに写して使います。"),
+                  foreground="#555", wraplength=900, justify="left").pack(anchor="w")
 
     def _step_4(self):
         self._title("行政報告")
@@ -1417,12 +1461,14 @@ class App:
         photo_values = self.work.photo_files()
         names = [value["name"] for value in photo_values]
         self.photo_var = tk.StringVar(value=names[0] if names else "")
-        self.photo_page = tk.StringVar(value="1")
+        # 表紙の写真は「表紙」の手順で選ぶので、置く先の一覧に表紙のページを出さない
+        page_numbers = [str(p["no"]) for p in self.work.pages if p["section"] != layout.COVER]
+        self.photo_page = tk.StringVar(value=page_numbers[0] if page_numbers else "")
         ttk.Label(self.inner, text="写真").pack(anchor="w")
         ttk.Combobox(self.inner, textvariable=self.photo_var, values=names, state="readonly").pack(fill="x")
-        ttk.Label(self.inner, text="置くページ番号").pack(anchor="w", pady=(8, 0))
+        ttk.Label(self.inner, text="置くページ番号（表紙の写真は「表紙」の手順で選びます）").pack(anchor="w", pady=(8, 0))
         ttk.Combobox(self.inner, textvariable=self.photo_page,
-                     values=[str(p["no"]) for p in self.work.pages], state="readonly").pack(fill="x")
+                     values=page_numbers, state="readonly").pack(fill="x")
         self.photo_size = tk.StringVar(value="中")
         sizes = ttk.Frame(self.inner)
         sizes.pack(anchor="w", pady=6)

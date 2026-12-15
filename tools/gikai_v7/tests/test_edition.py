@@ -180,7 +180,7 @@ class EditionTest(unittest.TestCase):
         photo.write_bytes(samples._png(1200, 800))
         cover = next(p["no"] for p in self.edition.pages if p["section"] == layout.COVER)
         last = next(p["no"] for p in self.edition.pages if p["section"] == layout.LAST)
-        self.assertTrue(self.edition.place_photo(cover, photo.name, Rect(0, 0, 1, 1)))
+        self.assertEqual(self.edition.set_cover_photo(photo, "架空の説明"), photo.name)
         self.assertTrue(self.edition.place_photo(last, photo.name, Rect(0, 0, 1, 1)))
         self.assertTrue(self.edition.place_photo(last, photo.name, Rect(0, 8, 1, 1)))
         with self.assertRaisesRegex(ValueError, "2枚まで"):
@@ -200,6 +200,40 @@ class EditionTest(unittest.TestCase):
         self.assertTrue(any(name.startswith("word/media/") for name in names))
         records, _ = self.edition._photo_records()
         self.assertEqual(len([r for r in records if r.page_no in (cover, last)]), 3)
+
+    def test_cover_photo_only_from_cover_step(self):
+        # 表紙の写真は「表紙」の手順だけで選ぶ・外す。写真の手順や紙面を見るからは置けない。
+        photo = self.edition.folder / "写真" / "架空の表紙.png"
+        photo.write_bytes(samples._png(1200, 800))
+        cover = next(p["no"] for p in self.edition.pages if p["section"] == layout.COVER)
+        with self.assertRaisesRegex(ValueError, "「表紙」の手順"):
+            self.edition.place_photo(cover, photo.name, Rect(0, 0, 1, 1))
+        with self.assertRaisesRegex(ValueError, "「表紙」の手順"):
+            self.edition.place_photo_near(cover, photo.name, Rect(0, 0, 1, 1), "中")
+        self.assertEqual(self.edition.cover_photo(), "")
+        # 号の外の写真を選んでも、号の「写真」フォルダへ写して使う
+        outside = Path(self.temp.name) / "外の写真.png"
+        outside.write_bytes(samples._png(1200, 800))
+        name = self.edition.set_cover_photo(outside, "架空の説明")
+        self.assertTrue((self.edition.folder / "写真" / name).is_file())
+        self.assertEqual(self.edition.cover_photo(), name)
+        form = self.edition.pages[cover - 1]["form"]
+        self.assertTrue(form["photo"].endswith(name))
+        self.assertEqual(form["photo_caption"], "架空の説明")
+        part = len(self.edition.parts(cover)) - 2
+        for change in (lambda: self.edition.remove_photo(cover, part),
+                       lambda: self.edition.move_part(cover, part, Rect(1, 0, 3, 22)),
+                       lambda: self.edition.set_photo_caption(cover, part, "別")):
+            with self.assertRaisesRegex(ValueError, "表紙"):
+                change()
+        # 紙面（Word に出す元）に表紙写真が入る
+        pictures = [item for item in self.edition.compose(cover).page.items
+                    if isinstance(item, docx_out.Picture)]
+        self.assertTrue(pictures)
+        # 外すと紙面からも消える
+        self.edition.set_cover_photo(None)
+        self.assertEqual(self.edition.cover_photo(), "")
+        self.assertEqual(self.edition.pages[cover - 1]["form"]["photo"], "")
 
 
 class ComposeOverrideTest(unittest.TestCase):

@@ -72,8 +72,10 @@ class CoverCaptionTest(unittest.TestCase):
             data["cover"]["photo_caption"] = "架空の春まつり"
             work.save_items(data)
             (work.folder / "写真" / "表紙.png").write_bytes(s._png(1200, 800))
-            work.place_photo(1, "表紙.png", Rect(0, 0, 1, 1))
-            work.save_items(work.item_data())
+            data = work.item_data()
+            data["cover"]["photo"] = work.set_cover_photo(work.folder / "写真" / "表紙.png",
+                                                          data["cover"]["photo_caption"])
+            work.save_items(data)
             texts = [line for item in work.compose(1).page.items
                      for line in getattr(item, "lines", []) or []]
             self.assertIn("架空の春まつり", texts)

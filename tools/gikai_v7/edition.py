@@ -162,8 +162,12 @@ class Edition:
         # 名簿を基準に賛否欄を揃える。項目.json 側も次回表示用に更新する。
         data["votes"] = item_templates.build_votes(
             data.get("votes", []), self.settings.vote_members, self.settings.chair)
+        cover = copy.deepcopy(data.get("cover", {}))
+        if cover.get("photo") and not Path(str(cover["photo"])).is_absolute():
+            # 「表紙」の手順で選んだ写真は、号の「写真」フォルダの保存名で持つ
+            cover["photo"] = str(self.folder / "写真" / Path(str(cover["photo"])).name)
         forms = {
-            layout.COVER: copy.deepcopy(data.get("cover", {})),
+            layout.COVER: cover,
             layout.SHINGI: item_templates.shingi_form(data, self.issue),
             layout.LAST: self._last_form(data),
             layout.KESSAN: item_templates.kessan_form(data, self.issue, self.folder / "写真"),
@@ -645,11 +649,50 @@ class Edition:
                 images[name] = path.read_bytes()
         return images
 
+    COVER_ONLY = "表紙の写真は、「表紙」の手順の「表紙写真を選ぶ」で選びます（消す・変えるのも同じ所です）。"
+
+    def cover_photo(self) -> str:
+        """表紙に今置いている写真の保存名を返す（無ければ空）。"""
+        for page in self.pages:
+            if page["section"] == layout.COVER:
+                active = [p for p in page.get("placed_photos", []) if not p.get("removed")]
+                return active[-1]["file"] if active else ""
+        return ""
+
+    def set_cover_photo(self, source: Optional[Path], caption: str = "") -> str:
+        """「表紙」の手順で選んだ写真を表紙に置く。source が None なら表紙の写真を外す。
+
+        写真は号の「写真」フォルダへ写し、保存名を返す。表紙の写真は紙面の決まった枠に入る。"""
+        page = next((p for p in self.pages if p["section"] == layout.COVER), None)
+        if page is None:
+            raise ValueError("表紙のページがありません")
+        name = ""
+        if source is not None:
+            source = Path(source)
+            if source.suffix.lower() not in (".jpg", ".jpeg", ".png"):
+                raise ValueError("表紙写真は JPEG か PNG を選んでください。")
+            (self.folder / "写真").mkdir(exist_ok=True)
+            name = self.keep_writer_photo(source)
+        before = self._state()
+        page["placed_photos"] = ([{"file": name, "rect": _rect_data(Rect(0, 4, 3, 22)),
+                                   "size": "中", "caption": str(caption), "removed": False}]
+                                 if name else [])
+        if "form" in page:
+            page["form"]["photo"] = ""
+            if name:
+                page["form"]["photo_caption"] = str(caption)
+        self._sync_form_from_placed(page)
+        self._update_page_state(page["no"])
+        self._record("表紙の写真を" + ("選ぶ" if name else "外す"), before)
+        return name
+
     def place_photo(self, page_no: int, filename: str, rect: Rect,
                     size: Optional[str] = None, caption: str = "") -> bool:
         """写真フォルダの写真を格子位置へ置く。重なる場合は何も変えない。"""
         page = self._page(page_no)
         name = Path(filename).name
+        if page["section"] == layout.COVER:
+            raise ValueError(self.COVER_ONLY)
         if not (self.folder / "写真" / name).is_file():
             raise ValueError("写真フォルダに写真が見つかりません: " + name)
         if page["section"] == layout.KESSAN:
@@ -658,20 +701,16 @@ class Edition:
         if size not in C.PHOTO_WIDTH_MM:
             raise ValueError("写真の大きさは 特大・大・中・小・顔 のいずれかです")
         target = C.photo_rect(self.geometry, size, rect.dan, rect.line)
-        if page["section"] == layout.COVER:
-            target = Rect(0, 4, 3, 22)
-        elif page["section"] == layout.LAST:
+        if page["section"] == layout.LAST:
             photos = [p for p in page["placed_photos"] if not p.get("removed")]
             if len(photos) >= 2:
                 raise ValueError("編集後記の写真は2枚までです")
             target = Rect(0, 5 + len(photos) * 8, 1, 7)
             size = "小"
-        if page["section"] not in (layout.COVER, layout.LAST):
+        if page["section"] != layout.LAST:
             if not self._can_place(page_no, -1, target):
                 return False
         before = self._state()
-        if page["section"] == layout.COVER:
-            page["placed_photos"] = []
         page["placed_photos"].append({"file": name, "rect": _rect_data(target),
                                       "size": size, "caption": str(caption), "removed": False})
         self._sync_form_from_placed(page)
@@ -683,7 +722,9 @@ class Edition:
                          size: str = "中", caption: str = "") -> tuple:
         """希望位置から近い順に探して置き、実際の位置と移動有無を返す。"""
         section = self._page(page_no)["section"]
-        if section in (layout.COVER, layout.LAST):
+        if section == layout.COVER:
+            raise ValueError(self.COVER_ONLY)
+        if section == layout.LAST:
             self.place_photo(page_no, filename, rect, size, caption)
             photo = self._page(page_no)["placed_photos"][-1]
             actual = _rect(photo["rect"])
@@ -726,6 +767,8 @@ class Edition:
     def set_photo_caption(self, page_no: int, part_no: int, caption: str) -> None:
         """置いた写真の説明を保存する。"""
         page = self._page(page_no)
+        if self._is_cover_photo(page_no, part_no):
+            raise ValueError("表紙の写真の説明は、「表紙」の手順の「写真の説明」で直します。")
         found = self._placed_part(page, part_no)
         if found is None:
             raise ValueError("写真フォルダから置いた写真を選んでください")
@@ -1012,6 +1055,8 @@ class Edition:
         parts = self.parts(page_no)
         if not 0 <= part_no < len(parts) or parts[part_no].kind not in ("写真", "大見出し"):
             raise ValueError("動かせるのは写真と大見出しだけです")
+        if self._is_cover_photo(page_no, part_no):
+            raise ValueError(self.COVER_ONLY)
         if not self._can_place(page_no, part_no, rect):
             return False
         before = self._state()
@@ -1090,11 +1135,18 @@ class Edition:
 
     change_photo_size = resize_photo
 
+    def _is_cover_photo(self, page_no: int, part_no: int) -> bool:
+        page = self._page(page_no)
+        return (page["section"] == layout.COVER
+                and self._placed_part(page, part_no) is not None)
+
     def remove_photo(self, page_no: int, part_no: int) -> None:
         """写真を紙面から外す。元画像は削除しない。"""
         parts = self.parts(page_no)
         if not 0 <= part_no < len(parts) or parts[part_no].kind != "写真":
             raise ValueError("写真の部品を選んでください")
+        if self._is_cover_photo(page_no, part_no):
+            raise ValueError(self.COVER_ONLY)
         before = self._state()
         placed = self._placed_part(self._page(page_no), part_no)
         if placed is not None:
@@ -1113,6 +1165,8 @@ class Edition:
         parts = self.parts(page_no)
         if not 0 <= part_no < len(parts) or parts[part_no].kind != "写真":
             raise ValueError("写真の部品を選んでください")
+        if self._is_cover_photo(page_no, part_no):
+            raise ValueError(self.COVER_ONLY)
         before = self._state()
         placed = self._placed_part(self._page(page_no), part_no)
         if placed is not None:
