@@ -39,6 +39,7 @@ HEADING_LINE = re.compile(
     r"^\s*【(?P<kind>大見出し|中見出し|横見出し|見出し)(?:・(?P<direction>縦|横))?】\s*(?P<text>.*?)\s*$"
 )
 SPACE_LINE = re.compile(r"^【空き行(?::|：)(?P<count>[1-9１-９][0-9０-９]?)】$")
+REPORTER_REASON = "【報告者】の印"
 QA_LINE = re.compile(r"^(?P<kind>[問答])[ \u3000]")
 
 
@@ -387,6 +388,9 @@ def _explicit(p: Paragraph) -> Optional[Part]:
         return Part("次段", "", True, "次の段へ送る")
     if p.text.startswith("【表】"):
         return Part("表", p.text, True, "【表】の印")
+    if p.text.startswith("【報告者】"):
+        # 委員会報告で報告する人（例 総務課長）。見出しにせず、ゴシックの 1 行にする
+        return Part("本文", p.text[len("【報告者】"):].strip(), True, REPORTER_REASON)
     if p.text.startswith("【本文】"):
         return Part("本文", p.text[len("【本文】"):].strip(), True, "【本文】の印")
     photo = PHOTO_LINE.match(p.text)
@@ -439,8 +443,11 @@ def classify(paragraphs: List[Paragraph], has_format: Optional[bool] = None) -> 
                 kind = "大見出し" if (p.size or body_size) == biggest else "中見出し"
                 why = "本文より大きな字または太字の短い段落"
                 decided[i] = Part(kind, p.text, False, why)
-    else:
+    elif not any(part is not None and part.kind in ("大見出し", "中見出し") and part.sure
+                 for part in decided):
         # 書式の無い原稿では、次が「問」か普通の本文である短い行を見出し候補にする。
+        # 見出しを【見出し】などの印で書いた原稿（入力欄から作る原稿はすべてこれ）では、
+        # 印の無い行は短くても本文のままにする（字数だけで見出しにしない）。
         for i, p in enumerate(paragraphs[:-1]):
             if decided[i] is not None or len(p.text) > 20 or p.text.endswith("。"):
                 continue

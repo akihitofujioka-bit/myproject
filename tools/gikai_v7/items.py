@@ -432,13 +432,31 @@ def budget_text(value: dict, section: str) -> str:
     return "\n".join(lines)
 
 
+def committee_reports(report: dict) -> List[dict]:
+    """委員会報告 1 件の、報告者ごとのまとまり [{reporter, heading, body}] を返す。
+
+    前の形（本文だけで、途中の小見出しの行の頭に【見出し】）で保存した報告は、
+    小見出しごとに 1 つのまとまり（報告者は空）にして、中身を捨てずに読む。
+    """
+    if isinstance(report.get("reports"), list):
+        return [{"reporter": _text(value.get("reporter")), "heading": _text(value.get("heading")),
+                 "body": _text(value.get("body"))}
+                for value in report["reports"]
+                if isinstance(value, dict)
+                and any(_text(value.get(key)) for key in ("reporter", "heading", "body"))]
+    return [{"reporter": "", "heading": title, "body": body}
+            for title, body in split_sections(str(report.get("body", "") or ""))]
+
+
 def committee_text(values: Iterable[dict]) -> str:
     """委員会報告のページ。大見出しは「閉会中の委員会活動報告」に決まっている。
 
-    その下に委員会ごとに、委員会名・記事の見出し（あれば）・本文の順で入れる。
+    その下に委員会ごとに、委員会名・記事の見出し（あれば）・委員長の顔写真の枠と名前、
+    続けて報告者ごとに、報告者・小見出し（あれば）・本文の順で入れる。
     """
     reports = [report for report in values or []
-               if any(_text(report.get(key)) for key in ("committee", "heading", "body"))]
+               if any(_text(report.get(key)) for key in ("committee", "heading", "chair"))
+               or committee_reports(report)]
     if not reports:
         return ""
     lines: List[str] = ["【大見出し】" + IINKAI_TITLE]
@@ -449,8 +467,13 @@ def committee_text(values: Iterable[dict]) -> str:
         if _text(report.get("chair")):
             # 委員長報告: 委員長の顔写真の枠（印刷所が写真を入れる空欄）と、その下の名前
             lines.extend(["【顔写真枠】", "▲" + _text(report.get("chair")) + "委員長"])
-        if _text(report.get("body")):
-            lines.append(_text(report.get("body")))
+        for section in committee_reports(report):
+            if section["reporter"]:
+                lines.append("【報告者】" + section["reporter"])
+            if section["heading"]:
+                lines.append("【見出し】" + section["heading"])
+            if section["body"]:
+                lines.append(section["body"])
     return "\n".join(lines)
 
 

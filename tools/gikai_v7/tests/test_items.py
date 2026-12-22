@@ -47,6 +47,26 @@ class ConversionTest(unittest.TestCase):
         self.assertEqual(sections, [("", "前置きの文。"), ("調査日", "令和８年１月"), ("所感", "架空の所感。\n二行目。")])
         self.assertEqual(items.join_sections(sections + [("", "")]), body)
 
+    def test_committee_reports_by_reporter(self):
+        """委員会ごとに委員会名・委員長、続けて報告者ごとに報告者・小見出し・本文が入る。"""
+        text = items.committee_text([{
+            "committee": "見本委員会", "chair": "見本太郎", "heading": "",
+            "reports": [{"reporter": "架空課長　見本一郎", "heading": "", "body": "短い行\n説明の文です。"},
+                        {"reporter": "架空室長", "heading": "所感", "body": "架空の所感。"},
+                        {"reporter": "", "heading": "", "body": ""}]}])
+        self.assertEqual(text.splitlines(), [
+            "【大見出し】閉会中の委員会活動報告", "【見出し】見本委員会", "【顔写真枠】", "▲見本太郎委員長",
+            "【報告者】架空課長　見本一郎", "短い行", "説明の文です。",
+            "【報告者】架空室長", "【見出し】所感", "架空の所感。"])
+
+    def test_old_committee_body_is_kept(self):
+        """前の形（本文に【見出し】）で保存した報告は、小見出しごとのまとまりとして消えずに読める。"""
+        old = {"committee": "見本委員会", "heading": "調査", "body": "前置き。\n【見出し】所感\n架空の所感。"}
+        self.assertEqual(items.committee_reports(old), [
+            {"reporter": "", "heading": "", "body": "前置き。"},
+            {"reporter": "", "heading": "所感", "body": "架空の所感。"}])
+        self.assertIn("【見出し】調査\n前置き。\n【見出し】所感\n架空の所感。", items.committee_text([old]))
+
     def test_one_question_can_have_several_exchanges(self):
         """見出しのない問答は、前の質問の続きのやりとり。質問の数（4 つまで）にも数えない。"""
         pairs = [{"heading": "甲", "question": "問1", "answer": "答1"},
