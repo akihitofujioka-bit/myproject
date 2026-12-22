@@ -248,6 +248,18 @@ def make_gyosei_two_photos_docx(path: Path) -> Path:
     return _write_parts_docx(path, body, images)
 
 
+def make_committee_docx(path: Path) -> Path:
+    """委員長名と報告者名が書いてある、架空の委員会報告の原稿を作る。"""
+    body = [_p("閉会中の委員会活動報告", "MainHeading"),
+            _p("架空総務常任委員会", "MinorHeading"), _p("委員長　見本太郎"),
+            _p("見本施設を国・県にも要望", "MinorHeading"),
+            _p("架空総務課長　見本一郎"), _p("見本施設の整備の進み具合を説明しました。"), _p("国会議員など"),
+            _p("所感", "MinorHeading"), _p("今後も見守っていきます。"),
+            _p("架空産業厚生常任委員会", "MinorHeading"), _p("見本花子委員長"),
+            _p("報告者：架空建設課長"), _p("見本農園の取り組みを説明しました。")]
+    return _write_parts_docx(path, body, [])
+
+
 def main(argv: List[str]) -> int:
     if len(argv) != 2:
         print(__doc__)

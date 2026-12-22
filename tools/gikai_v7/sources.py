@@ -77,7 +77,10 @@ def read_word_articles(path) -> dict:
     articles: List[dict] = []
     titles: List[str] = []
     photos: List[Tuple[str, bytes, str]] = []
+    lines: List[Tuple[str, str]] = []   # (部品の種類, 文) 委員会報告で行ごとに割り振るため
     for index, part in enumerate(result.parts):
+        if part.text and part.kind not in ("写真", "写真説明", "空き行", "次段"):
+            lines.append((part.kind, part.text))
         if part.kind == "大見出し":
             titles.append(part.text)
         elif part.kind == "中見出し":
@@ -96,8 +99,128 @@ def read_word_articles(path) -> dict:
                 articles.append({"heading": "", "body": ""})
             body = articles[-1]["body"]
             articles[-1]["body"] = (body + "\n" + part.text) if body else part.text
-    return {"articles": articles, "titles": titles, "photos": photos,
+    return {"articles": articles, "titles": titles, "photos": photos, "lines": lines,
             "warnings": list(result.warnings)}
+
+
+# ---------------------------------------------------------------- 委員会報告の Word
+
+COMMITTEE_ROLES = ("委員会名", "委員長名", "記事の見出し", "報告者", "小見出し", "本文", "入れない")
+_SPACES = re.compile(r"[\s\u3000]+")
+_CHAIR = re.compile(r"^(?:委員長[\s\u3000]*[:：]?[\s\u3000]*(?P<after>.+)|(?P<before>.+?)[\s\u3000]*委員長)$")
+_REPORTER_LABEL = re.compile(r"^(?:報告者|説明者|報告)[\s\u3000]*[:：][\s\u3000]*(?P<rest>.+)$")
+# 報告する職員の役職（「総務課長　山田太郎」「建設課長」「教育次長」など）
+_REPORTER_ROLE = re.compile(r"^[^\s\u3000。、]{1,12}?(?:課長|室長|局長|次長|所長|参事|主幹|課長補佐|係長|園長|館長|教育長|副村長|村長|会計管理者)"
+                            r"(?:[\s\u3000]+[^\s\u3000。、]{1,6}(?:[\s\u3000][^\s\u3000。、]{1,6})?)?$")
+
+
+def _strip_brackets(text: str) -> str:
+    return text.strip().strip("（）()【】〔〕[]「」").strip()
+
+
+def committee_chair_name(text: str) -> str:
+    """「委員長　山田太郎」「山田太郎委員長」などから名前だけを取り出す。名前が無ければ空。"""
+    value = _strip_brackets(text)
+    match = _CHAIR.match(value)
+    if not match:
+        return value
+    name = (match.group("after") or match.group("before") or "").strip()
+    return name.rstrip("：:").strip()
+
+
+def committee_reporter_text(text: str) -> str:
+    """「報告者：総務課長　山田」の「報告者：」を外す。"""
+    value = _strip_brackets(text)
+    match = _REPORTER_LABEL.match(value)
+    return match.group("rest").strip() if match else value
+
+
+def guess_committee_role(kind: str, text: str) -> str:
+    """委員会報告の Word の 1 行が、委員会名・委員長名・報告者・小見出し・本文のどれかを推し量る。
+
+    人が確認の窓で直せるので、迷うものは本文にする（字を捨てない）。
+    """
+    value = _strip_brackets(text)
+    short = len(value) <= 25 and not value.endswith(("。", "、"))
+    if not value:
+        return "入れない"
+    if short and value.endswith("委員会") and "委員長" not in value:
+        return "委員会名"
+    if value.replace("　", "").startswith("閉会中の委員会"):
+        return "入れない"   # ページの大見出しは決まっている
+    if short and _CHAIR.match(value) and "委員会" not in value and "副委員長" not in value:
+        return "委員長名"
+    if short and (_REPORTER_LABEL.match(value) or _REPORTER_ROLE.match(value)):
+        return "報告者"
+    if kind in ("大見出し", "中見出し"):
+        return "小見出し"
+    return "本文"
+
+
+def committee_lines(parsed: dict) -> List[dict]:
+    """読み込んだ Word の行に、割り振りの候補を付けた一覧 [{text, role}]。"""
+    result = [{"text": text, "role": guess_committee_role(kind, text)}
+              for kind, text in parsed.get("lines", [])]
+    # 委員会名のあと、報告者や本文より前にある最初の見出しは、記事の見出し（委員会名の次に入る）
+    waiting = False
+    for line in result:
+        if line["role"] == "委員会名":
+            waiting = True
+        elif line["role"] == "小見出し" and waiting:
+            line["role"] = "記事の見出し"
+            waiting = False
+        elif line["role"] in ("報告者", "本文"):
+            waiting = False
+    return result
+
+
+def build_committees(lines: Iterable[dict], default_name: str = "") -> List[dict]:
+    """割り振った行から、委員会報告の項目（委員会名・委員長名・報告者ごとのまとまり）を作る。
+
+    「委員会名」の行から新しい委員会が始まる。「報告者」の行から新しいまとまりが始まり、
+    「小見出し」は、そのまとまりにまだ本文が無ければ同じまとまりの小見出し、あれば新しいまとまりにする。
+    """
+    committees: List[dict] = []
+
+    def current() -> dict:
+        if not committees:
+            committees.append({"committee": default_name, "chair": "", "heading": "", "reports": []})
+        return committees[-1]
+
+    def section(committee: dict, new: bool = False) -> dict:
+        if new or not committee["reports"]:
+            committee["reports"].append({"reporter": "", "heading": "", "body": ""})
+        return committee["reports"][-1]
+
+    for line in lines:
+        role, text = line.get("role", "本文"), str(line.get("text", "")).strip()
+        if not text or role == "入れない":
+            continue
+        if role == "委員会名":
+            committees.append({"committee": _strip_brackets(text), "chair": "", "heading": "", "reports": []})
+        elif role == "委員長名":
+            current()["chair"] = committee_chair_name(text)
+        elif role == "記事の見出し":
+            committee = current()
+            committee["heading"] = (committee["heading"] + "　" + _strip_brackets(text)).strip("　")
+        elif role == "報告者":
+            committee = current()
+            last = committee["reports"][-1] if committee["reports"] else None
+            if last is not None and not last["reporter"] and not last["body"]:
+                last["reporter"] = committee_reporter_text(text)   # 小見出しのすぐ後の報告者は同じまとまり
+            else:
+                section(committee, new=True)["reporter"] = committee_reporter_text(text)
+        elif role == "小見出し":
+            committee = current()
+            last = committee["reports"][-1] if committee["reports"] else None
+            if last is not None and not last["heading"] and not last["body"]:
+                last["heading"] = _strip_brackets(text)
+            else:
+                section(committee, new=True)["heading"] = _strip_brackets(text)
+        else:
+            target = section(current())
+            target["body"] = (target["body"] + "\n" + text) if target["body"] else text
+    return committees
 
 
 def email_candidates(text: str) -> List[dict]:
