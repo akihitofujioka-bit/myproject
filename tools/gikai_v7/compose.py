@@ -62,33 +62,20 @@ def photo_rect(g: Geometry, size: str, dan: int, line: int) -> Rect:
 
 
 def _mid_heading(g: Geometry, text: str, base_pt: float = 16.0) -> Tuple[float, List[str], int]:
-    """中見出しの (字の大きさ, 行, 格子の行数) を決める。16pt で 1〜3 行に
-    収め、収まらない長さなら字を小さくする。文字は削らない。
-    格子の行数は 行数 + 1 以上にし、行送りが 字×1.4 を下回らないようにする。"""
+    """中見出しの (字の大きさ, 行, 格子の行数) を決める。
+
+    字の大きさは見出しの長さによらず base_pt に決める（長い見出しだけ字が小さくなり、
+    短い見出しが大きく見えることのないように）。入らない長さは、行を増やして収める。
+    文字は削らない。格子の行数は 行数 + 1 以上にし、行送りが 字×1.4 を下回らないようにする。"""
 
     def span(lines: List[str], pt: float) -> int:
         need = math.ceil(len(lines) * dx.effective_pitch(pt, PITCH) / g.line_pitch_pt - 1e-6)
         return max(len(lines) + 1, need)
-    sample = Rect(0, 0, 1, 2)
-    if HEADING_BREAK in text:
-        # 「大まかな質問｜答」は、それぞれを 1〜2 行にして並べる
-        # まず字を小さくしてでも、それぞれ 1 行に収める。無理なら 2 行ずつにする
-        for max_lines in (1, 2):
-            for pt in (float(value) for value in range(int(base_pt), 11, -1)):
-                per_line = _per_line(g, sample, pt, inset=False)
-                pieces = [piece.strip() for piece in text.split(HEADING_BREAK) if piece.strip()]
-                lines = _heading_lines(text, per_line, 2)
-                if len(lines) <= max_lines * len(pieces) and max(text_width(l) for l in lines) <= per_line:
-                    return pt, lines, span(lines, pt)
-    for pt in (float(value) for value in range(int(base_pt), 11, -1)):
-        per_line = _per_line(g, sample, pt, inset=False)
-        for max_lines in (1, 2, 3):
-            lines = _heading_lines(text, per_line, max_lines)
-            if len(lines) <= max_lines and max(text_width(l) for l in lines) <= per_line:
-                return pt, lines, span(lines, pt)
-    per_line = _per_line(g, sample, 12.0, inset=False)
-    lines = split_lines(text, per_line, indent=False) or [""]
-    return 12.0, lines, span(lines, 12.0)
+    pt = float(base_pt)
+    per_line = _per_line(g, Rect(0, 0, 1, 2), pt, inset=False)
+    # 「大まかな質問｜答」も、それぞれを要るだけの行に分けて並べる
+    lines = _heading_lines(text, per_line, max_lines=max(1, len(text)))
+    return pt, lines, span(lines, pt)
 
 
 def _caption(parts: List[I.Part], index: int) -> str:
