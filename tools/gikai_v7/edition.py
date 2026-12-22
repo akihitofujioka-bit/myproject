@@ -61,9 +61,11 @@ def next_hint(current: Optional["Edition"]) -> str:
 
 
 def vote_counts(votes) -> list:
-    """議案の区分ごとの件数を、出てきた順に数える。"""
+    """定例会の議案の区分ごとの件数を、出てきた順に数える（臨時会の議案は数えない）。"""
     counts: Dict[str, int] = {}
     for vote in votes:
+        if vote.get("meeting"):
+            continue
         counts[vote.get("kind", "")] = counts.get(vote.get("kind", ""), 0) + 1
     return [{"kind": kind, "count": count} for kind, count in counts.items()]
 

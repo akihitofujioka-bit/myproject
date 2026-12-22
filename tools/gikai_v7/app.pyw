@@ -855,12 +855,18 @@ class App:
                       foreground="#a33" if lost else "#363", wraplength=900,
                       justify="left").pack(anchor="w", pady=4)
         vote_titles = [v.get("title", "") for v in self.data.get("votes", []) if v.get("title")]
+        meetings = list(dict.fromkeys(v["meeting"] for v in self.data.get("votes", []) if v.get("meeting")))
+        ttk.Label(self.inner, text=("間にあった臨時会の案件は、「会議」に「第１回臨時会（11月5日）」のように書き、"
+                                    "定例会の案件の後ろに並べてください。紙面では定例会の案件の後に臨時会の見出しが入ります。"),
+                  foreground="#555", wraplength=900, justify="left").pack(anchor="w", pady=(6, 0))
         # 審議するのは議案だけではない（発議案・請願・陳情・報告・認定・同意なども入る）
         self._list_editor("審議した案件（議案・発議案・請願・陳情・報告など）", value.setdefault("bills", []),
-                          [("kind", "区分（例 条例・補正予算・請願）", False), ("title", "件名", False,
+                          [("meeting", "会議（臨時会の案件だけ。定例会は空欄）", False, meetings, True),
+                           ("kind", "区分（例 条例・補正予算・請願）", False), ("title", "件名", False,
                             vote_titles, True), ("description", "説明", True),
                            ("qa_bulk", "質疑（問・答で開始）", True)],
-                          lambda v: v.get("title") or "（件名なし）")
+                          lambda v: (("【" + v["meeting"] + "】") if v.get("meeting") else "")
+                          + (v.get("title") or "（件名なし）"))
 
     def _period_choice(self, value: dict) -> None:
         """会期（例 Ｒ８．９．４～９．１１）を、始まりと終わりの年月日のプルダウンで選ぶ。"""
@@ -2597,12 +2603,14 @@ class App:
                    if getattr(item, "box", None) is not None
                    and item.box.x <= point_x <= item.box.x + item.box.w
                    and item.box.y <= point_y <= item.box.y + item.box.h]
-            table = next((item for item in hit if isinstance(item, dx.Table) and item.name == "賛否表"), None)
+            table = next((item for item in hit if isinstance(item, dx.Table)
+                          and item.name.startswith("賛否表")), None)
             in_votes = table is not None
             if table is not None:
                 row = _table_row(table, point_y)
-                if row is not None and 1 <= row <= len(self.data.get("votes", []) or []):
-                    self._edit_vote(row - 1, parent=dialog, done=draw)
+                index = _vote_index(self.data.get("votes", []) or [], table.name, row)
+                if index is not None:
+                    self._edit_vote(index, parent=dialog, done=draw)
                     return
             if page["section"] == layout.SHINGI:
                 bills = self.data.get("shingi", {}).get("bills", []) or []
@@ -3166,6 +3174,18 @@ def _table_row(table, y: float):
     return None
 
 
+def _vote_index(votes, table_name: str, row):
+    """紙面の賛否表（定例会は「賛否表」、臨時会は「賛否表2」…）の行から、何件目の賛否かを求める。"""
+    if row is None or row < 1:
+        return None
+    number = table_name[len("賛否表"):]
+    position = int(number) - 1 if number.isdigit() else 0
+    groups = templates.vote_groups(votes)
+    if position >= len(groups) or row > len(groups[position][1]):
+        return None
+    return groups[position][1][row - 1][0]
+
+
 def _bill_index(bills, heading, page_items):
     """審議本文の「◎件名」の枠から、何件目の案件かを求める。件名で探し、同じ件名がなければ並び順で。"""
     if heading is None:
@@ -3205,11 +3225,10 @@ def _shingi_spot(bills, work, placements, x: float, y: float):
     if hit is None or hit.part.kind == "議案":
         return None
     start = 0
-    for index, bill in enumerate(bills):
-        one = items.shingi_form({"shingi": {"bills": [bill]}}, work.issue)["body"]
-        parts = templates._body_parts(one)
+    for index, lines in enumerate(items.shingi_bill_lines(bills)):
+        parts = templates._body_parts("\n".join(lines))
         if start <= hit.index < start + len(parts):
-            mine = parts[:hit.index - start + 1]
+            mine = [part for part in parts[:hit.index - start + 1] if part.reason != "【会議】の印"]
             if hit.part.kind in ("中見出し",) and hit.part.reason != "質疑の印":
                 return None   # 区分の囲みは入力欄の手順へ
             asked = sum(1 for part in mine if part.kind == "質問")

@@ -584,10 +584,19 @@ def features_text(data: dict) -> str:
     return "\n".join(text for text in (feature_text(value, tables) for value in features(data)) if text)
 
 
-def shingi_form(data: dict, issue: layout.Issue) -> dict:
-    value = data.get("shingi", {})
-    lines: List[str] = []
-    for bill in value.get("bills", []) or []:
+def shingi_bill_lines(bills) -> List[List[str]]:
+    """審議した案件ごとの原稿の行。臨時会の案件が始まる所には「【会議】第１回臨時会」を入れる。
+
+    並び順は入力のまま（紙面の部品の順と案件の番号を合わせるため）。
+    """
+    output: List[List[str]] = []
+    meeting = ""
+    for bill in bills or []:
+        lines: List[str] = []
+        current = _text(bill.get("meeting"))
+        if current and current != meeting:
+            lines.append("【会議】" + current)
+        meeting = current
         if _text(bill.get("kind")):
             lines.append("【区分】" + _text(bill.get("kind")))
         if _text(bill.get("title")):
@@ -597,6 +606,13 @@ def shingi_form(data: dict, issue: layout.Issue) -> dict:
         if bill.get("questions"):
             lines.append("質疑")
             lines.extend(_qa_lines(bill.get("questions", [])))
+        output.append(lines)
+    return output
+
+
+def shingi_form(data: dict, issue: layout.Issue) -> dict:
+    value = data.get("shingi", {})
+    lines = [line for one in shingi_bill_lines(value.get("bills", [])) for line in one]
     form = templates.default_form(layout.SHINGI)
     form.update({"meeting": _text(value.get("meeting")) or templates.meeting_name(issue),
                  "period": _text(value.get("period")),
