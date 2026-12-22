@@ -1002,8 +1002,8 @@ class App:
                   foreground="#555").pack(anchor="w", pady=(0, 4))
         self._list_editor("報告", self.data.setdefault("committees", []),
                           [("committee", "委員会名（見出しになる。例 総務常任委員会）", False),
-                           ("heading", "記事の見出し（任意。委員会名の次に入る。例 国・省等にも要望）", False),
-                           ("body", "本文（途中の小見出しは、行の頭に【見出し】を付ける）", True)],
+                           ("chair", "委員長名", False),
+                           ("heading", "記事の見出し（任意。委員会名の次に入る。例 国・省等にも要望）", False)],
                           lambda v: f"{v.get('committee', '')}　{v.get('heading', '')}".strip() or "（名称なし）",
                           editor=self._committee_editor)
         self._word_button()
@@ -1326,10 +1326,11 @@ class App:
     SECTION_LIMIT = 6
 
     def _committee_editor(self, value: dict, done) -> None:
-        """委員会報告 1 件を、委員会名・記事の見出し・小見出しごとの本文の欄で入れる窓。
+        """委員会報告 1 件（1 つの委員会）を入れる窓。
 
-        本文の途中の小見出し（「調査日」「所感」など）は、まとまりごとの欄に分ける。
-        入れた内容は、これまでと同じ本文（小見出しの行の頭に【見出し】）の形にして残す。
+        上に委員会名・委員長名・記事の見出し、下のつまみで報告者ごとのまとまり
+        （報告者・小見出し・本文）を入れる。前の形（本文だけ）で入れた報告も、
+        小見出しごとのまとまりにして読み込むので、中身は消えない。
         """
         dialog = tk.Toplevel(self.root)
         dialog.title("委員会報告を入力")
@@ -1351,8 +1352,6 @@ class App:
                 ttk.Label(parent, text=note, foreground="#555").pack(anchor="w", padx=(150, 0))
             return entry
         committee = line(top, "委員会名", str(value.get("committee", "")), "見出しになります。例 総務常任委員会")
-        heading = line(top, "記事の見出し", str(value.get("heading", "")),
-                       "任意。委員会名の次に入ります。例 国・県にも要望")
         row = ttk.Frame(top)
         row.pack(fill="x", pady=3)
         ttk.Label(row, text="委員長名", width=16, font=(self.font, INPUT_PT)).pack(side="left")
@@ -1360,40 +1359,50 @@ class App:
                              font=(self.font, INPUT_PT), width=20)
         chair.set(str(value.get("chair", "")))
         chair.pack(side="left")
-        ttk.Label(top, text="任意。入れると、委員長の顔写真の枠と「◯◯委員長」の名前が入ります（紙面を見るで動かせます）。",
+        ttk.Label(top, text="入れると、委員長の顔写真の枠と「◯◯委員長」の名前が入ります（紙面を見るで動かせます）。",
                   foreground="#555").pack(anchor="w", padx=(150, 0))
-        sections = items.split_sections(str(value.get("body", "")))
+        heading = line(top, "記事の見出し", str(value.get("heading", "")),
+                       "任意。委員会名の次に入ります。例 国・県にも要望")
+        sections = items.committee_reports(value)
         tabs = ttk.Notebook(dialog)
         tabs.pack(fill="both", expand=True, padx=12)
         fields = []
         for number in range(max(self.SECTION_LIMIT, len(sections))):
-            title, body = sections[number] if number < len(sections) else ("", "")
+            section = sections[number] if number < len(sections) else {}
             page = ttk.Frame(tabs, padding=8)
-            tabs.add(page, text=f" まとまり{number + 1} ")
-            small = line(page, "小見出し", title, "任意。例 調査日・調査先・所感。空なら小見出しなしで本文だけ入ります。")
-            ttk.Label(page, text="本文", font=(self.font, INPUT_PT)).pack(anchor="w", pady=(6, 2))
+            tabs.add(page, text=f" 報告者{number + 1} ")
+            reporter = line(page, "報告者", section.get("reporter", ""),
+                            "例 総務課長　山田太郎。ゴシックの 1 行で入り、見出しにはなりません。")
+            small = line(page, "小見出し", section.get("heading", ""),
+                         "任意。入れたときだけ見出しになります。空なら報告者の次に本文が続きます。")
+            ttk.Label(page, text="本文（短い行も、見出しにならずに本文のまま入ります）",
+                      font=(self.font, INPUT_PT)).pack(anchor="w", pady=(6, 2))
             frame = ttk.Frame(page)
             frame.pack(fill="both", expand=True)
             text = tk.Text(frame, height=6, wrap="word", font=(self.font, INPUT_PT), undo=True,
                            padx=6, pady=4, relief="solid", borderwidth=1, highlightthickness=1)
-            text.insert("1.0", body)
+            text.insert("1.0", section.get("body", ""))
             bar = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
             text.configure(yscrollcommand=bar.set)
             bar.pack(side="right", fill="y")
             text.pack(side="left", fill="both", expand=True)
-            fields.append((small, text))
+            fields.append((reporter, small, text))
 
         def accept():
             value["committee"] = committee.get().strip()
             value["heading"] = heading.get().strip()
             value["chair"] = chair.get().strip()
-            value["body"] = items.join_sections(
-                [(small.get().strip(), text.get("1.0", "end-1c").strip()) for small, text in fields])
+            value["reports"] = [
+                {"reporter": reporter.get().strip(), "heading": small.get().strip(),
+                 "body": text.get("1.0", "end-1c").strip()}
+                for reporter, small, text in fields
+                if reporter.get().strip() or small.get().strip() or text.get("1.0", "end-1c").strip()]
+            value.pop("body", None)   # 前の形の本文は、上の報告者ごとのまとまりへ移した
             dialog.destroy()
             done()
         ttk.Button(footer, text="この内容にする", command=accept).pack(side="right")
         ttk.Button(footer, text="やめる", command=dialog.destroy).pack(side="right", padx=6)
-        ttk.Label(footer, text="小見出しごとに、上のつまみ（まとまり1〜）を切り替えて入れます。使わないまとまりは空のままにします。",
+        ttk.Label(footer, text="報告者ごとに、上のつまみ（報告者1〜）を切り替えて入れます。使わないつまみは空のままにします。",
                   foreground="#555").pack(side="left")
         committee.focus_set()
         dialog.grab_set()
@@ -2007,10 +2016,28 @@ class App:
             return "一般質問が0人です。一般質問ページは作られません。"
         return ""
 
+    @staticmethod
+    def _inside_tool_folder(folder) -> bool:
+        """号フォルダがツールのフォルダの中にあるか。中にあると、ツールを新しい版へ入れ替えたときに消えてしまう。"""
+        try:
+            Path(folder).resolve().relative_to(Path(__file__).resolve().parent)
+            return True
+        except ValueError:
+            return False
+
+    def _warn_tool_folder(self, folder) -> None:
+        if self._inside_tool_folder(folder):
+            messagebox.showwarning(
+                "号フォルダの場所", "この号フォルダはツールのフォルダの中にあります。\n"
+                "ツールを新しい版へ入れ替えるとき、フォルダごと消すと号の入力も消えます。\n"
+                "号フォルダを、ツールの外（デスクトップやドキュメントなど）へ移してから入れ替えてください。",
+                parent=self.root)
+
     def new_issue(self) -> None:
         folder = filedialog.askdirectory(title="新しい号を保存するフォルダを選ぶ", parent=self.root)
         if not folder:
             return
+        self._warn_tool_folder(folder)
         try:
             self.work = edition.Edition.create(Path(folder), layout.Issue(0, 4))
             self.data = items.default_data(self.work.issue)
@@ -2026,6 +2053,7 @@ class App:
             return
         try:
             self.work = edition.Edition.open(Path(folder))
+            self._warn_tool_folder(folder)
             self.data = self.work.item_data()
             self.issue_label.configure(text=self.work.issue.title)
             self.show(step)

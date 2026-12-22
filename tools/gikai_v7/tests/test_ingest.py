@@ -152,3 +152,23 @@ class CheckAndFitTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MarkedTextTest(unittest.TestCase):
+    def test_marked_text_does_not_guess_headings_from_length(self):
+        """【見出し】などの印で見出しを書いた原稿では、印の無い短い行を見出しにしない。"""
+        text = "【大見出し】架空の大見出し\n【見出し】見本委員会\n【報告者】架空課長　見本一郎\n短い行\n説明の文です。"
+        parts = I.ingest_text(text).parts
+        self.assertEqual([p.kind for p in parts], ["大見出し", "中見出し", "本文", "本文", "本文"])
+        self.assertEqual(parts[2].text, "架空課長　見本一郎")
+        self.assertEqual(parts[2].reason, I.REPORTER_REASON)
+
+    def test_unmarked_text_still_guesses(self):
+        """印をまったく使わない原稿は、これまでどおり短い行を見出しの候補にする。"""
+        parts = I.ingest_text("短い行\n説明の文です。").parts
+        self.assertEqual(parts[0].kind, "中見出し")
+
+    def test_reporter_round_trip(self):
+        import writer
+        parts = I.ingest_text("【大見出し】架空\n【報告者】架空課長　見本一郎\n本文。").parts
+        self.assertIn("【報告者】架空課長　見本一郎", writer.marked_text(parts, "閉会中の委員会報告"))

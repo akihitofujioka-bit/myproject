@@ -754,7 +754,9 @@ def _compose(section: str, parts: List[I.Part], images: Dict[str, bytes], g: Geo
             continue
 
         # 委員会報告で報告する課長などの名前は、見出しにせず 1 行に置き、次の行から説明を始める
-        reporter = (section == layout.IINKAI and part.kind == "中見出し" and _is_role(part.text))
+        # （【報告者】の印の行は、名前つきの長い書き方でも同じように置く）
+        reporter = (part.reason == I.REPORTER_REASON
+                    or (section == layout.IINKAI and part.kind == "中見出し" and _is_role(part.text)))
 
         if part.kind == "中見出し" and not standalone_role and not reporter:
             base_pt = _heading_pt(section, part.kind, part.text)

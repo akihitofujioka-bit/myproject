@@ -71,6 +71,8 @@ def marked_text(parts: List[ingest.Part], section: str,
             lines.append(f"【空き行:{part.text}】")
         elif part.kind == "次段":
             lines.append("【次段】")
+        elif part.reason == ingest.REPORTER_REASON:
+            lines.append("【報告者】" + part.text)
         else:
             lines.append(part.text)
     return "\n".join(lines)

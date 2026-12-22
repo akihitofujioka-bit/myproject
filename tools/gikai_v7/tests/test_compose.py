@@ -105,6 +105,16 @@ class PlacementTest(unittest.TestCase):
         self.assertEqual(reporter.font, dx.GOTHIC)
         self.assertIn("所感", [item.lines[0] for item in boxes if item.name == "中見出し"])
 
+    def test_marked_reporter_with_name_is_one_gothic_line(self):
+        """【報告者】の行は、名前つきの長い書き方でも見出しにせず、ゴシックの 1 行で置く。"""
+        parts = I.ingest_text("【大見出し】架空\n【報告者】架空課長　見本一郎\n架空の説明です。").parts
+        result = C.compose_page(layout.IINKAI, parts, {}, self.g)
+        boxes = [item for item in result.page.items if isinstance(item, dx.TextBox)]
+        reporter = next(item for item in boxes if item.name == "報告者")
+        self.assertEqual(reporter.lines[0], "架空課長　見本一郎")
+        self.assertEqual(reporter.font, dx.GOTHIC)
+        self.assertFalse(any(item.name == "中見出し" for item in boxes))
+
     def test_general_question_fonts_and_answer_runs(self):
         """一般質問は「質問　本文」、「答弁　答弁者」のあと行を変えて答弁の本文（明朝）。"""
         parts = [
