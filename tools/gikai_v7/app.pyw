@@ -18,6 +18,7 @@ import guide
 import items
 import layout
 import sources
+import preview_edit
 import tables
 import tooltip
 import templates
@@ -273,6 +274,73 @@ class App:
         widget.pack(side="left", fill="both", expand=True)
         self.getters.append(lambda w=widget, s=setter: s(w.get("1.0", "end-1c").strip()))
 
+    def _item_dialog(self, value: dict, fields, done, parent=None, title: str = "項目を入力",
+                     focus_text: str = ""):
+        """項目 1 件を入れる窓。fields は（キー, 見出し, 複数行か[, 選択肢[, 書き込み可]]）。
+        「この内容にする」で value を書き換えて done() を呼ぶ。focus_text があれば、その字のある行を選んで見せる。"""
+        owner = parent or self.root
+        dialog = tk.Toplevel(owner)
+        dialog.title(title)
+        # 画面の高さいっぱいに広げ、複数行の欄が残りの高さを分け合う（本文・問・答が書きやすいように）
+        width = max(640, min(self.root.winfo_screenwidth() - 60, 1000))
+        height = max(560, self.root.winfo_screenheight() - 100)
+        dialog.geometry(f"{width}x{height}+20+10")
+        dialog.transient(owner)
+        # 「この内容にする」ボタンは窓の下に固定して、欄が多くても隠れないようにする
+        footer = ttk.Frame(dialog, padding=(12, 6))
+        footer.pack(side="bottom", fill="x")
+        body = ttk.Frame(dialog, padding=(12, 12, 12, 0))
+        body.pack(fill="both", expand=True)
+        widgets = {}
+        for field in fields:
+            key, label, multiline = field[:3]
+            choices = field[3] if len(field) > 3 else None
+            ttk.Label(body, text=label, font=(self.font, INPUT_PT)).pack(anchor="w", pady=(6, 2))
+            if multiline:
+                frame = ttk.Frame(body)
+                frame.pack(fill="both", expand=True)
+                widget = tk.Text(frame, height=4, wrap="word", font=(self.font, INPUT_PT),
+                                 undo=True, padx=6, pady=4,
+                                 relief="solid", borderwidth=1, highlightthickness=1)
+                widget.insert("1.0", str(value.get(key, "")))
+                bar = ttk.Scrollbar(frame, orient="vertical", command=widget.yview)
+                widget.configure(yscrollcommand=bar.set)
+                bar.pack(side="right", fill="y")
+                widget.pack(side="left", fill="both", expand=True)
+            elif choices:
+                widget = ttk.Combobox(body, values=choices, font=(self.font, INPUT_PT),
+                                      state="normal" if len(field) > 4 and field[4] else "readonly")
+                widget.set(str(value.get(key, "")))
+                widget.pack(fill="x")
+            else:
+                widget = ttk.Entry(body, font=(self.font, INPUT_PT))
+                widget.insert(0, str(value.get(key, "")))
+                widget.pack(fill="x", ipady=2)
+            widgets[key] = (widget, multiline)
+
+        def accept():
+            for key, (widget, multiline) in widgets.items():
+                value[key] = (widget.get("1.0", "end-1c") if multiline else widget.get()).strip()
+            dialog.destroy()
+            done()
+        ttk.Button(footer, text="この内容にする", command=accept).pack(side="right")
+        ttk.Button(footer, text="やめる", command=dialog.destroy).pack(side="right", padx=6)
+        ttk.Label(footer, text="Enter で改行します。", foreground="#555").pack(side="left")
+        first = next(iter(widgets.values()), None)
+        if first:
+            first[0].focus_set()
+        # 紙面で押した所の行を選び、見える所へ送る
+        for widget, multiline in widgets.values():
+            line = preview_edit.focus_line(widget.get("1.0", "end-1c"), focus_text) if multiline and focus_text else None
+            if line:
+                widget.tag_add("sel", f"{line}.0", f"{line}.end")
+                widget.mark_set("insert", f"{line}.0")
+                widget.see(f"{line}.0")
+                widget.focus_set()
+                break
+        dialog.grab_set()
+        return dialog
+
     def _list_editor(self, label, values, fields, summary, max_items=None, editor=None) -> None:
         """一覧と「＋追加・編集・削除・上へ・下へ」。editor を渡すと、編集の窓をその関数で開く
         （editor(value, done) を呼び、入れ終わったら done() を呼んでもらう）。"""
@@ -312,58 +380,11 @@ class App:
                     refresh(len(values) - 1 if new else selected[0])
                 editor(value, done)
                 return
-            dialog = tk.Toplevel(self.root)
-            dialog.title("項目を入力")
-            # 画面の高さいっぱいに広げ、複数行の欄が残りの高さを分け合う（本文・問・答が書きやすいように）
-            width = min(self.root.winfo_screenwidth() - 60, 1000)
-            height = max(560, self.root.winfo_screenheight() - 100)
-            dialog.geometry(f"{width}x{height}+20+10")
-            dialog.transient(self.root)
-            # 「この内容にする」ボタンは窓の下に固定して、欄が多くても隠れないようにする
-            footer = ttk.Frame(dialog, padding=(12, 6))
-            footer.pack(side="bottom", fill="x")
-            body = ttk.Frame(dialog, padding=(12, 12, 12, 0))
-            body.pack(fill="both", expand=True)
-            widgets = {}
-            for field in fields:
-                key, title, multiline = field[:3]
-                choices = field[3] if len(field) > 3 else None
-                ttk.Label(body, text=title, font=(self.font, INPUT_PT)).pack(anchor="w", pady=(6, 2))
-                if multiline:
-                    frame = ttk.Frame(body)
-                    frame.pack(fill="both", expand=True)
-                    widget = tk.Text(frame, height=4, wrap="word", font=(self.font, INPUT_PT),
-                                     undo=True, padx=6, pady=4,
-                         relief="solid", borderwidth=1, highlightthickness=1)
-                    widget.insert("1.0", str(value.get(key, "")))
-                    bar = ttk.Scrollbar(frame, orient="vertical", command=widget.yview)
-                    widget.configure(yscrollcommand=bar.set)
-                    bar.pack(side="right", fill="y")
-                    widget.pack(side="left", fill="both", expand=True)
-                elif choices:
-                    widget = ttk.Combobox(body, values=choices, font=(self.font, INPUT_PT),
-                                          state="normal" if len(field) > 4 and field[4] else "readonly")
-                    widget.set(str(value.get(key, "")))
-                    widget.pack(fill="x")
-                else:
-                    widget = ttk.Entry(body, font=(self.font, INPUT_PT))
-                    widget.insert(0, str(value.get(key, "")))
-                    widget.pack(fill="x", ipady=2)
-                widgets[key] = (widget, multiline)
-
-            def accept():
-                for key, (widget, multiline) in widgets.items():
-                    value[key] = (widget.get("1.0", "end-1c") if multiline else widget.get()).strip()
+            def done():
                 if new:
                     values.append(value)
                 refresh(len(values) - 1 if new else selected[0])
-                dialog.destroy()
-            ttk.Button(footer, text="この内容にする", command=accept).pack(side="right")
-            ttk.Button(footer, text="やめる", command=dialog.destroy).pack(side="right", padx=6)
-            first = next(iter(widgets.values()), None)
-            if first:
-                first[0].focus_set()
-            dialog.grab_set()
+            self._item_dialog(value, fields, done)
 
         def remove():
             selected = listing.curselection()
@@ -1191,15 +1212,15 @@ class App:
     QUESTION_LIMIT = 4
     ANSWERERS = ("村長", "副村長", "教育長")   # ほかの役職は、この号で一度入れると選べるようになる
 
-    def _question_editor(self, value: dict, done) -> None:
+    def _question_editor(self, value: dict, done, parent=None) -> None:
         """一般質問 1 人分を、質問ごとの欄で入れる窓（【見出し】などの印を打たなくてよい）。
 
         入れた内容は、これまでと同じ「まとめ欄」（qa_bulk）の形にもして残す。
         """
-        dialog = tk.Toplevel(self.root)
+        dialog = tk.Toplevel(parent or self.root)
         dialog.title("一般質問を入力")
         self._big_window(dialog)
-        dialog.transient(self.root)
+        dialog.transient(parent or self.root)
         footer = ttk.Frame(dialog, padding=(12, 6))
         footer.pack(side="bottom", fill="x")
         top = ttk.Frame(dialog, padding=(12, 10, 12, 4))
@@ -1325,17 +1346,17 @@ class App:
 
     SECTION_LIMIT = 6
 
-    def _committee_editor(self, value: dict, done) -> None:
+    def _committee_editor(self, value: dict, done, parent=None) -> None:
         """委員会報告 1 件（1 つの委員会）を入れる窓。
 
         上に委員会名・委員長名・記事の見出し、下のつまみで報告者ごとのまとまり
         （報告者・小見出し・本文）を入れる。前の形（本文だけ）で入れた報告も、
         小見出しごとのまとまりにして読み込むので、中身は消えない。
         """
-        dialog = tk.Toplevel(self.root)
+        dialog = tk.Toplevel(parent or self.root)
         dialog.title("委員会報告を入力")
         self._big_window(dialog)
-        dialog.transient(self.root)
+        dialog.transient(parent or self.root)
         footer = ttk.Frame(dialog, padding=(12, 6))
         footer.pack(side="bottom", fill="x")
         top = ttk.Frame(dialog, padding=(12, 10, 12, 4))
@@ -1489,6 +1510,9 @@ class App:
         row.pack(fill="x", pady=3)
         ttk.Label(row, text="写真の説明", width=20).pack(side="left")
         ttk.Entry(row, textvariable=self.photo_caption).pack(side="left", fill="x", expand=True)
+        ttk.Button(row, text="ファイル名にする",
+                   command=lambda: self.photo_var.get() and self.photo_caption.set(
+                       preview_edit.caption_from_filename(self.photo_var.get()))).pack(side="left", padx=(6, 0))
         ttk.Button(self.inner, text="このページの空いている所へ置く",
                    command=self.place_photo).pack(anchor="e", pady=8)
         ttk.Label(self.inner, text=("『紙面を見る』では、写真を置きたい所をクリックできます。"
@@ -2244,6 +2268,12 @@ class App:
         ttk.Label(photo_row, text="大きさ").pack(side="left", padx=(8, 0))
         ttk.Combobox(photo_row, textvariable=place_size, values=["特大", "大", "中", "小", "顔"],
                      state="readonly", width=5).pack(side="left", padx=4)
+        place_caption = tk.StringVar(value=self.photo_caption.get() if getattr(self, "photo_caption", None) else "")
+        ttk.Label(photo_row, text="説明").pack(side="left", padx=(8, 0))
+        ttk.Entry(photo_row, textvariable=place_caption, width=24).pack(side="left", padx=4)
+        ttk.Button(photo_row, text="ファイル名にする",
+                   command=lambda: place_var.get() not in ("", NONE) and place_caption.set(
+                       preview_edit.caption_from_filename(place_var.get()))).pack(side="left")
         ttk.Label(dialog, text="写真を選んでから、紙面の置きたい所をクリックします。置いた写真や、一般質問の顔写真の枠（下の議員名ごと）はドラッグで動かせます。"
                                "（写真は『写真』の手順の『写真を追加』で号に入れておきます）",
                   foreground="#555", padding=(8, 2, 8, 0)).pack(fill="x")
@@ -2309,6 +2339,66 @@ class App:
                              ("枠を高く", {"dans": 1}), ("枠を低く", {"dans": -1}),
                              ("元の大きさに戻す", {"reset": True})):
             ttk.Button(size_row, text=text, command=lambda c=change: resize_heading(**c)).pack(side="left", padx=2)
+        def chosen_photo() -> bool:
+            if chosen_part["part"] is None or chosen_part["page"] != page_var.get() or chosen_part["kind"] != "写真":
+                status.configure(text="先に、紙面の写真（顔写真の枠も）をクリックして選んでください。")
+                return False
+            return True
+
+        def remove_chosen_photo(_event=None) -> None:
+            """選んだ写真を紙面から外す（写真のファイルは消さない。「元に戻す」で戻せる）。"""
+            if not chosen_photo():
+                return
+            try:
+                self.work.remove_photo(page_var.get(), chosen_part["part"])
+            except Exception as error:
+                messagebox.showerror("写真を消せません", str(error), parent=dialog)
+                return
+            chosen_part.update(part=None, kind="")
+            self.save(silent=True)
+            draw()
+            status.configure(text="写真を紙面から外しました（写真のファイルは残っています。「元に戻す」で戻せます）。")
+
+        def edit_chosen_caption() -> None:
+            """選んだ写真の説明を直す。ファイル名から入れることもできる。"""
+            if not chosen_photo():
+                return
+            placed = self.work.placed_photo(page_var.get(), chosen_part["part"])
+            if placed is None:
+                status.configure(text="この写真の説明は、入力の手順（原稿・表紙など）で直します。")
+                return
+            box = tk.Toplevel(dialog)
+            box.title("写真の説明を直す")
+            box.transient(dialog)
+            frame = ttk.Frame(box, padding=14)
+            frame.pack(fill="both", expand=True)
+            ttk.Label(frame, text="写真: " + str(placed.get("file", ""))).pack(anchor="w")
+            caption = tk.StringVar(value=str(placed.get("caption", "")))
+            entry = ttk.Entry(frame, textvariable=caption, font=(self.font, INPUT_PT), width=40)
+            entry.pack(fill="x", pady=8)
+            row = ttk.Frame(frame)
+            row.pack(fill="x")
+
+            def accept(_event=None):
+                try:
+                    self.work.set_photo_caption(page_var.get(), chosen_part["part"], caption.get().strip())
+                except Exception as error:
+                    messagebox.showerror("写真の説明を直せません", str(error), parent=box)
+                    return
+                box.destroy()
+                self.save(silent=True)
+                draw()
+            ttk.Button(row, text="ファイル名にする",
+                       command=lambda: caption.set(preview_edit.caption_from_filename(placed.get("file", "")))).pack(side="left")
+            ttk.Button(row, text="この内容にする", command=accept).pack(side="right")
+            ttk.Button(row, text="やめる", command=box.destroy).pack(side="right", padx=6)
+            entry.bind("<Return>", accept)
+            entry.focus_set()
+            box.grab_set()
+
+        ttk.Button(size_row, text="写真を消す", command=remove_chosen_photo).pack(side="left", padx=(12, 2))
+        ttk.Button(size_row, text="写真の説明を直す", command=edit_chosen_caption).pack(side="left", padx=2)
+        dialog.bind("<Delete>", remove_chosen_photo)
         status = ttk.Label(dialog, padding=(8, 2, 8, 4))
         status.pack(fill="x")
         drag = {"part": None}
@@ -2469,7 +2559,7 @@ class App:
                 if drag["part"] is None:
                     if place_var.get() in ("", NONE):
                         return   # 写真を選んでいないクリックは何もしない（ダブルクリックで直す窓を開くため）
-                    caption = self.photo_caption.get() if getattr(self, "photo_caption", None) else ""
+                    caption = place_caption.get().strip()
                     actual, shifted = self.work.place_photo_near(
                         page_var.get(), place_var.get(), target, place_size.get(), caption)
                     place_var.set(NONE)   # 続けてクリックしても同じ写真が増えないように
@@ -2524,6 +2614,15 @@ class App:
                 if spot is not None:
                     self._edit_bill_qa(spot[0], spot[1], parent=dialog, done=draw)
                     return
+            if not in_votes:
+                spot = next((placement for placement in reversed(result.placements)
+                             if _inside(to_box(self.work.geometry, placement.rect), point_x, point_y)), None)
+                if spot is not None and spot.part.kind == "写真":
+                    status.configure(text="写真は、クリックして選んでから上の「写真を消す」「写真の説明を直す」で直します。")
+                    return
+                if self._edit_on_preview(page_var.get(), spot.index if spot else None,
+                                         spot.part.text if spot else "", dialog, draw):
+                    return
             target = 6 if in_votes else self.SECTION_STEPS.get(page["section"], self.step)
             self.save(silent=True)
             self.show(target)
@@ -2566,6 +2665,57 @@ class App:
         paper.bind("<Motion>", hover)
         paper.bind("<ButtonRelease-1>", release)
         draw()
+
+    def _edit_on_preview(self, page_no: int, part_index, clicked_text: str, parent, done) -> bool:
+        """紙面を見るでダブルクリックした所の項目 1 件を、紙面の上の窓で直す。開いたら True。
+
+        行政報告・委員会報告・一般質問・特集・表紙・最終ページが対象。ほか（当初予算・決算など）は False。
+        直した内容は項目.json に入れ、紙面を同じページのまま描き直す。
+        """
+        section = self.work.pages[page_no - 1]["section"]
+        if section not in preview_edit.EDITABLE:
+            return False
+        self.save(silent=True)   # 元の画面で書きかけの内容を先に残す（窓で直した内容を古い欄で上書きしないように）
+
+        def keep() -> None:
+            self._prepare_nested()
+            self.work.save_items(self.data)
+            self.show(self.step)   # 入力手順の画面にも直した内容を出す
+            done()
+
+        if section == layout.IPPAN:
+            number = preview_edit.ippan_index(self.work.pages, page_no)
+            people = self.data.get("questions", []) or []
+            if number is None or number >= len(people):
+                return False
+            self._question_editor(people[number], keep, parent=parent)
+            return True
+        if section in preview_edit.FORM_KEYS:
+            value = self.data.setdefault(preview_edit.FORM_KEYS[section], {})
+            self._item_dialog(value, preview_edit.FORM_FIELDS[section], keep, parent=parent,
+                              title=section + "を直す", focus_text=clicked_text)
+            return True
+        values = preview_edit.section_items(section, self.data)
+        if not values:
+            return False
+        number = preview_edit.find_item(
+            section, preview_edit.section_parts_until(self.work, page_no, part_index), self.data)
+        if number is None:
+            labels = [f"{n + 1}. {preview_edit.item_label(section, v)}" for n, v in enumerate(values)]
+            picked = self._choose(section + "を直す", "どれを直しますか", labels)
+            if not picked:
+                return True   # やめた（入力手順へは移らない）
+            number = labels.index(picked)
+        value = values[number]
+        if section == layout.IINKAI:
+            self._committee_editor(value, keep, parent=parent)
+        elif section == layout.GYOSEI:
+            self._item_dialog(value, [("heading", "見出し", False), ("body", "本文", True)], keep,
+                              parent=parent, title="行政報告を直す", focus_text=clicked_text)
+        else:
+            self._item_dialog(value, [("title", "題（大見出し）", False), ("body", "本文", True)], keep,
+                              parent=parent, title="特集を直す", focus_text=clicked_text)
+        return True
 
     # 区分ごとの入力欄の手順（紙面を見るのダブルクリック・全ページの確認から戻るときに使う）
     SECTION_STEPS = {layout.COVER: 3, layout.GYOSEI: 4, layout.YOSAN: 5, layout.KESSAN: 5,
