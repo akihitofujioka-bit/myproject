@@ -92,6 +92,9 @@ class CommitteeWordTest(unittest.TestCase):
 
     def test_kacho_line_is_reporter(self):
         self.assertEqual(sources.guess_committee_role("本文", "架空建設課長より報告"), "報告者")
+        # 名前が前の書き方（「山田建設課長」）も報告者
+        for text in ("見本建設課長", "見本　建設課長", "（見本建設課長）"):
+            self.assertEqual(sources.guess_committee_role("本文", text), "報告者", text)
         self.assertEqual(sources.guess_committee_role("本文", "架空総務課長から説明がありました。"), "本文")
 
     def test_secondary_chair_is_not_chair(self):
