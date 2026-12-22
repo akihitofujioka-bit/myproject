@@ -152,6 +152,8 @@ def guess_committee_role(kind: str, text: str) -> str:
         return "委員長名"
     if short and (_REPORTER_LABEL.match(value) or _REPORTER_ROLE.match(value)):
         return "報告者"
+    if items.is_reporter_line(value):
+        return "報告者"   # 「課長」が付いた行は報告者（文の途中で「。」で終わるものは除く）
     if kind in ("大見出し", "中見出し"):
         return "小見出し"
     return "本文"

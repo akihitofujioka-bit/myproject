@@ -90,6 +90,10 @@ class CommitteeWordTest(unittest.TestCase):
         self.assertEqual([r["reporter"] for r in committees[0]["reports"]][:2],
                          ["架空総務課長　見本一郎", "国会議員など"])
 
+    def test_kacho_line_is_reporter(self):
+        self.assertEqual(sources.guess_committee_role("本文", "架空建設課長より報告"), "報告者")
+        self.assertEqual(sources.guess_committee_role("本文", "架空総務課長から説明がありました。"), "本文")
+
     def test_secondary_chair_is_not_chair(self):
         self.assertEqual(sources.guess_committee_role("本文", "副委員長　見本"), "本文")
         self.assertEqual(sources.committee_chair_name("見本 太郎委員長"), "見本 太郎")

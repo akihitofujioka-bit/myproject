@@ -59,6 +59,16 @@ class ConversionTest(unittest.TestCase):
             "【報告者】架空課長　見本一郎", "短い行", "説明の文です。",
             "【報告者】架空室長", "【見出し】所感", "架空の所感。"])
 
+    def test_line_with_kacho_becomes_reporter(self):
+        """本文の中の「課長」が付いた行は報告者にする。「。」で終わる文は本文のまま。"""
+        report = {"committee": "見本委員会", "reports": [{"reporter": "", "heading": "", "body":
+                  "前置き。\n架空建設課長より報告\n説明の文です。\n架空総務課長から説明がありました。\n架空振興課長　見本\n話。"}]}
+        self.assertEqual(items.committee_reports(report), [
+            {"reporter": "", "heading": "", "body": "前置き。"},
+            {"reporter": "架空建設課長より報告", "heading": "", "body": "説明の文です。\n架空総務課長から説明がありました。"},
+            {"reporter": "架空振興課長　見本", "heading": "", "body": "話。"}])
+        self.assertIn("【報告者】架空振興課長　見本\n話。", items.committee_text([report]))
+
     def test_old_committee_body_is_kept(self):
         """前の形（本文に【見出し】）で保存した報告は、小見出しごとのまとまりとして消えずに読める。"""
         old = {"committee": "見本委員会", "heading": "調査", "body": "前置き。\n【見出し】所感\n架空の所感。"}
