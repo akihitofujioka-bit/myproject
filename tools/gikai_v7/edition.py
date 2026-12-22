@@ -217,7 +217,8 @@ class Edition:
             for key, change in moves.items():
                 index = int(key)
                 if (0 <= index < len(parts) and parts[index].kind in ("写真", "大見出し")
-                        and isinstance(change, dict) and (change.get("rect") or change.get("size"))):
+                        and isinstance(change, dict)
+                        and (change.get("rect") or change.get("size") or change.get("removed"))):
                     page["overrides"][str(index)] = {k: change[k] for k in ("rect", "size", "removed") if k in change}
 
         for page in self.pages:
@@ -763,6 +764,11 @@ class Edition:
             if self.move_part(page_no, part_no, candidate):
                 return candidate, candidate != desired
         return current, True
+
+    def placed_photo(self, page_no: int, part_no: int) -> Optional[dict]:
+        """紙面を見るで置いた写真なら、その写真の記録（file・caption など）を返す。ほかは None。"""
+        found = self._placed_part(self._page(page_no), part_no)
+        return dict(found[1]) if found is not None else None
 
     def set_photo_caption(self, page_no: int, part_no: int, caption: str) -> None:
         """置いた写真の説明を保存する。"""
