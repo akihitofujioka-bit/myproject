@@ -198,6 +198,97 @@ class PreviewEditWindowTest(unittest.TestCase):
         self.assertTrue(page)
 
 
+class InlineEditTest(PreviewEditWindowTest):
+    """紙面の上に重ねた欄で、1 段落を直す。"""
+
+    def setUp(self):
+        super().setUp()
+        self.app.root.winfo_screenheight = lambda: 900
+        self.app.root.winfo_screenwidth = lambda: 1200
+
+    def _open(self, section):
+        self.app.step = self.app.SECTION_STEPS[section]
+        page = self._page(section)
+        self.app.preview_pages[self.app.step] = page
+        self.app.list_selection = {}
+        self.app.preview()
+        dialog = self._dialog()
+        dialog.geometry("1000x850")
+        self.root.update()
+        return dialog, page
+
+    def _double_click(self, dialog, page, match):
+        from grid import to_box
+        paper = self._find(dialog, "Canvas")[0]
+        corner = next(paper.coords(item) for item in paper.find_all()
+                      if paper.type(item) == "rectangle" and paper.itemcget(item, "fill") == "white")
+        ox, oy, right, _ = corner
+        scale = (right - ox) / 595
+        placements = self.app.work.compose(page).placements
+        placement = next(p for p in placements if match(p.part))
+        box = to_box(self.app.work.geometry, placement.rect)
+        # ほかの部品と重ならない点を選ぶ（紙面を見るは、後ろに置いた部品から当たりを見る）
+        point = None
+        for fx in (0.5, 0.25, 0.75, 0.1, 0.9):
+            for fy in (0.1, 0.3, 0.5, 0.7, 0.9):
+                x, y = box.x + box.w * fx, box.y + box.h * fy
+                first = next(p for p in reversed(placements)
+                             if self.module._inside(to_box(self.app.work.geometry, p.rect), x, y))
+                if first is placement:
+                    point = (x, y)
+                    break
+            if point:
+                break
+
+        class Event:
+            x = int(ox + point[0] * scale - paper.canvasx(0))
+            y = int(oy + point[1] * scale - paper.canvasy(0))
+        paper._double_click(Event())
+        self.root.update()
+        return self._find(dialog, "Text")
+
+    def test_body_paragraph_with_new_line(self):
+        dialog, page = self._open(layout.GYOSEI)
+        boxes = self._double_click(dialog, page, lambda part: part.text == "二つ目の段落です。")
+        self.assertEqual(len(boxes), 1)
+        self.assertEqual(boxes[0].get("1.0", "end-1c"), "二つ目の段落です。")
+        boxes[0].delete("1.0", "end")
+        boxes[0].insert("1.0", "紙面で直した段落。")
+        self._press(dialog, "改行")
+        boxes[0].insert("end", "改行した段落。")
+        self._press(dialog, "決定")
+        self.assertEqual(self.app.work.item_data()["gyosei"]["reports"][1]["body"],
+                         "見本会館で交流会を開きました。\n紙面で直した段落。\n改行した段落。")
+        self.assertIn("改行した段落。", [part.text for part in self.app.work.parts(page)])
+        self.assertEqual(self._find(dialog, "Text"), [])   # 欄は閉じる
+
+    def test_answer_and_chair(self):
+        dialog, page = self._open(layout.IPPAN)
+        boxes = self._double_click(dialog, page, lambda part: part.kind == "答弁")
+        self.assertEqual(boxes[0].get("1.0", "end-1c"), "備えています。")   # 「答　見本課長」は付けずに出す
+        boxes[0].delete("1.0", "end")
+        boxes[0].insert("1.0", "架空倉庫に備えています。")
+        self._press(dialog, "決定")
+        self.assertEqual(self.app.work.item_data()["questions"][0]["questions"][0]["answer"], "架空倉庫に備えています。")
+
+    def test_chair_name_is_single_line(self):
+        dialog, page = self._open(layout.IINKAI)
+        boxes = self._double_click(dialog, page, lambda part: part.kind == "写真")   # 顔写真の枠をダブルクリック
+        self.assertEqual(boxes[0].get("1.0", "end-1c"), "見本太郎")
+        self.assertFalse(any(b.cget("text") == "改行" for b in self._find(dialog, "TButton")))
+        boxes[0].delete("1.0", "end")
+        boxes[0].insert("1.0", "見本\n次郎")
+        self._press(dialog, "決定")
+        self.assertEqual(self.app.work.item_data()["committees"][0]["chair"], "見本次郎")
+
+    def test_fixed_heading_opens_window(self):
+        """入力欄に無い字（決まった大見出し）は、紙面の欄ではなく直す窓を開く。"""
+        dialog, page = self._open(layout.IPPAN)
+        self._double_click(dialog, page, lambda part: part.text.startswith("一般質問に"))
+        opened = [w for w in dialog.winfo_children() if isinstance(w, tk.Toplevel)]   # 紙面を見るの手前に開く
+        self.assertEqual([w.title() for w in opened], ["一般質問を入力"])
+
+
 class RemovePhotoKeepsTest(unittest.TestCase):
     def test_removed_face_frame_stays_removed_after_saving_again(self):
         """紙面で消した顔写真の枠は、保存し直しても消えたまま。"""

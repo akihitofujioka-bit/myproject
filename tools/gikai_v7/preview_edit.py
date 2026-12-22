@@ -136,3 +136,95 @@ def focus_line(text: str, clicked: str) -> Optional[int]:
         if plain and (target in plain or plain in target and len(plain) >= 4):
             return number
     return None
+
+
+# ---------------------------------------------------------------- 紙面の上で 1 段落を直す
+
+# 1 行だけの欄（改行を入れない）
+SINGLE_LINE_KEYS = {"heading", "heading_answer", "title", "committee", "chair", "reporter", "member",
+                    "answerer", "photo_caption", "hearing_title", "invitation"}
+# 字を探さない欄（写真のファイル名・数など）
+SKIP_KEYS = {"photo", "file", "free_images", "counts", "counts_manual", "kind", "result", "votes",
+             "completed", "tables"}
+
+
+class Spot:
+    """項目の中で、紙面で押した段落にあたる所（container[key] の文字の line 行目）。"""
+
+    def __init__(self, container, key, line: int, text: str, score: int):
+        self.container, self.key, self.line, self.text, self.score = container, key, line, text, score
+
+    @property
+    def single_line(self) -> bool:
+        return self.key in SINGLE_LINE_KEYS
+
+
+def edit_roots(section: str, data: dict, pages: List[dict], page_no: int) -> list:
+    """紙面で押したページの区分で、字を探す項目の範囲。"""
+    if section == layout.IPPAN:
+        number = ippan_index(pages, page_no)
+        people = data.get("questions", []) or []
+        return [people[number]] if number is not None and number < len(people) else []
+    if section in FORM_KEYS:
+        return [data.setdefault(FORM_KEYS[section], {})]
+    return section_items(section, data)
+
+
+def _walk(node, found: list) -> None:
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in SKIP_KEYS:
+                continue
+            if isinstance(value, str):
+                found.append((node, key, value))
+            else:
+                _walk(value, found)
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            if isinstance(value, str):
+                found.append((node, index, value))
+            else:
+                _walk(value, found)
+
+
+def find_spot(roots: list, clicked: str) -> Optional[Spot]:
+    """押した段落の字（clicked）が、項目のどの欄の何行目かを探す。見つからなければ None。
+
+    紙面の字には「問　」「答　役職」「▲…委員長」などが付くので、欄の行が押した字に含まれる場合も合うとする。
+    前のページから続く段落は、押した字が欄の行に含まれる場合も合うとする。
+    """
+    target = _plain(clicked)
+    if not target:
+        return None
+    strings: list = []
+    for root in roots:
+        _walk(root, strings)
+    best: Optional[Spot] = None
+    for container, key, value in strings:
+        for number, line in enumerate(str(value).splitlines()):
+            plain = _plain(line)
+            if not plain:
+                continue
+            if plain == target:
+                score = 3
+            elif plain in target and len(plain) >= 2 and len(plain) * 2 >= len(target):
+                score = 2
+            elif target in plain and len(target) >= 4:
+                score = 1
+            else:
+                continue
+            if best is None or (score, len(plain)) > (best.score, len(_plain(best.text))):
+                best = Spot(container, key, number, line, score)
+    return best
+
+
+def replace_line(spot: Spot, new_text: str) -> None:
+    """見つけた行を、直した字に置きかえる。1 行だけの欄では改行を外す。空にするとその行を消す。"""
+    value = str(spot.container[spot.key])
+    lines = value.splitlines() or [""]
+    text = str(new_text).rstrip("\n")
+    if spot.single_line:
+        text = text.replace("\r", "").replace("\n", "")
+    replaced = text.splitlines() if text else []
+    lines[spot.line:spot.line + 1] = replaced
+    spot.container[spot.key] = "\n".join(lines)
