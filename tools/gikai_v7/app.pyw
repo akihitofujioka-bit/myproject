@@ -18,6 +18,7 @@ import guide
 import items
 import layout
 import sources
+from types import SimpleNamespace
 import preview_edit
 import tables
 import tooltip
@@ -2417,6 +2418,7 @@ class App:
         area.columnconfigure(0, weight=1)
 
         def draw():
+            close_inline()
             number = page_var.get()
             self.preview_pages[self.step] = number
             result = self.work.compose(number)
@@ -2618,7 +2620,18 @@ class App:
                 spot = next((placement for placement in reversed(result.placements)
                              if _inside(to_box(self.work.geometry, placement.rect), point_x, point_y)), None)
                 if spot is not None and spot.part.kind == "写真":
+                    # 写真をダブルクリックしたら、その写真の説明を直す
+                    chosen_part.update(page=page_var.get(), part=spot.index, kind="写真")
+                    if self.work.placed_photo(page_var.get(), spot.index) is not None:
+                        edit_chosen_caption()
+                        return
+                    parts = self.work.parts(page_var.get())
+                    if (spot.index + 1 < len(parts) and parts[spot.index + 1].kind == "写真説明"
+                            and inline_edit(SimpleNamespace(part=parts[spot.index + 1], rect=spot.rect))):
+                        return
                     status.configure(text="写真は、クリックして選んでから上の「写真を消す」「写真の説明を直す」で直します。")
+                    return
+                if spot is not None and inline_edit(spot):
                     return
                 if self._edit_on_preview(page_var.get(), spot.index if spot else None,
                                          spot.part.text if spot else "", dialog, draw):
@@ -2628,6 +2641,91 @@ class App:
             self.show(target)
             self.root.lift()
             self.fit_label.configure(text=f"{page_var.get()}ページの入力欄です。直したら『紙面を見る』で確かめてください。")
+        inline = {"frame": None}
+
+        def close_inline() -> None:
+            if inline["frame"] is not None:
+                inline["frame"].destroy()
+                inline["frame"] = None
+            paper.delete("inline")
+
+        def inline_edit(placement) -> bool:
+            """押した段落だけを、紙面の上に重ねた欄で直す。項目の中で字が見つからなければ False（窓で直す）。"""
+            section = self.work.pages[page_var.get() - 1]["section"]
+            if section not in preview_edit.EDITABLE or placement.part.kind in ("写真", "空き行", "次段", "表"):
+                return False
+            roots = preview_edit.edit_roots(section, self.data, self.work.pages, page_var.get())
+            spot = preview_edit.find_spot(roots, placement.part.text)
+            if spot is None:
+                return False
+            self.save(silent=True)   # 元の画面で書きかけの内容を先に残す
+            # save で項目を読み直していることがあるので、探し直す
+            roots = preview_edit.edit_roots(section, self.data, self.work.pages, page_var.get())
+            spot = preview_edit.find_spot(roots, placement.part.text)
+            if spot is None:
+                return False
+            close_inline()
+            box = to_box(self.work.geometry, placement.rect)
+            scale, ox, oy = view["scale"], view["ox"], view["oy"]
+            right, top = ox + (box.x + box.w) * scale, oy + box.y * scale
+            # 押した段落の所に重ねる。点線で直している段落を囲む
+            paper.create_rectangle(ox + box.x * scale, top, right, oy + (box.y + box.h) * scale,
+                                   outline="#d33", width=2, dash=(4, 2), tags="inline")
+            width = 460
+            frame = tk.Frame(paper, bg="#d33", padx=2, pady=2)
+            text = tk.Text(frame, width=34, height=1 if spot.single_line else 4, wrap="char",
+                           font=(self.font, INPUT_PT), undo=True, padx=4, pady=3, relief="flat")
+            text.insert("1.0", spot.text)
+            text.pack(fill="both", expand=True)
+            hint = ("Enter で決まり・Esc でやめる" if spot.single_line
+                    else "Enter で決まり・Shift+Enter で改行・Esc でやめる・空にして決めると段落を消す")
+            under = tk.Frame(frame, bg="#d33")
+            under.pack(fill="x")
+            tk.Label(under, text=hint, bg="#d33", fg="white", font=(self.font, 9)).pack(side="left")
+            inline["frame"] = frame
+            x = max(paper.canvasx(0) + 4, right - width)
+            paper.create_window(x, top, window=frame, anchor="nw", width=width, tags="inline")
+
+            def commit(_event=None):
+                preview_edit.replace_line(spot, text.get("1.0", "end-1c"))
+                if section == layout.IPPAN and spot.key != "qa_bulk" and roots and roots[0].get("qa_bulk"):
+                    # まとめ欄から作り直されて直しが消えないよう、まとめ欄も同じ内容にする
+                    roots[0]["qa_bulk"] = items.bulk_text(roots[0].get("questions", []))
+                close_inline()
+                try:
+                    self._prepare_nested()
+                    self.work.save_items(self.data)
+                except Exception as error:
+                    messagebox.showerror("直せません", str(error), parent=dialog)
+                    return "break"
+                self.show(self.step)   # 入力手順の画面にも直した内容を出す
+                draw()
+                status.configure(text="直しました（項目に保存しました）。")
+                return "break"
+
+            def cancel(_event=None):
+                close_inline()
+                status.configure(text="直すのをやめました。")
+                return "break"
+
+            def newline(_event=None):
+                if not spot.single_line:
+                    text.insert("insert", "\n")
+                    text.configure(height=min(10, int(text.index("end-1c").split(".")[0]) + 1))
+                return "break"
+            ttk.Button(under, text="やめる", command=cancel).pack(side="right", padx=(2, 0))
+            ttk.Button(under, text="決定", command=commit).pack(side="right")
+            if not spot.single_line:
+                ttk.Button(under, text="改行", command=newline).pack(side="right", padx=2)
+            text.bind("<Return>", commit)
+            text.bind("<KP_Enter>", commit)
+            text.bind("<Shift-Return>", newline)
+            text.bind("<Escape>", cancel)
+            text.focus_set()
+            text.tag_add("sel", "1.0", "end-1c")
+            status.configure(text="紙面の上の欄で直しています。" + hint)
+            return True
+
         def dragged_to(event):
             """ドラッグ中の部品の右上が来る格子の位置（つかんだ所の差を引く）。"""
             g = self.work.geometry
@@ -2660,6 +2758,7 @@ class App:
                        for p in view.get("placements", []))
             paper.configure(cursor="fleur" if over else "")
         paper.bind("<Double-Button-1>", jump_to_input)
+        paper._double_click = jump_to_input   # テストからダブルクリックと同じ処理を呼ぶため
         paper.bind("<ButtonPress-1>", press)
         paper.bind("<B1-Motion>", dragging)
         paper.bind("<Motion>", hover)
