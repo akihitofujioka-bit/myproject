@@ -175,3 +175,13 @@ class MidHeadingTest(unittest.TestCase):
             per_line = compose._per_line(g, compose.Rect(0, 0, 1, 2), pt, inset=False)   # 中見出しは囲まない
             self.assertTrue(all(len(line) <= per_line for line in lines), count)
             self.assertGreaterEqual(span * g.line_pitch_pt / len(lines), pt * 1.4 - 0.01)
+
+    def test_heading_size_does_not_depend_on_length(self):
+        """中見出しの字の大きさは、長さによらず同じ。長いものは行を増やして収める。"""
+        g = Geometry()
+        sizes = {compose._mid_heading(g, "架" * count, 16.0)[0] for count in (3, 8, 9, 24, 25, 40)}
+        self.assertEqual(sizes, {16.0})
+        pt, lines, span = compose._mid_heading(g, "架" * 40, 14.0)
+        self.assertEqual(pt, 14.0)
+        self.assertEqual("".join(lines), "架" * 40)
+        self.assertEqual(compose._mid_heading(g, "甲の質問｜乙の答", 16.0)[0], 16.0)
