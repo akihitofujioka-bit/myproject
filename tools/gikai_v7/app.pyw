@@ -2710,10 +2710,13 @@ def _draw_text(canvas, item, x1, y1, x2, y2, scale, family) -> None:
         first = ((x1 + x2) / 2 + total / 2 - pitch / 2) if item.center else (x2 - pitch / 2)
         inset = dx.HEADING_INSET_PT * scale if item.border and item.name == "大見出し" else 0.0
         room = max(1.0, (y2 - y1) - 2 - 2 * inset)
+        # 字の縮め方は、その行の字数ではなく枠に入る字数で決め、同じ枠の字はみな同じ大きさにする
+        # （行ごとに決めると、1 行いっぱいの行だけ縮み、短い行の字が大きく見えた）
+        base = _vertical_step(room, size, item.pt, (y2 - y1) / scale if scale else 0.0)
         for index, line in enumerate(item.lines):
             pieces = units(line)
             need = sum(unit_width(unit) for unit in pieces) * size
-            step = min(1.0, room / need) if need else 1.0
+            step = min(base, room / need) if need else base
             # 字の大きさは送りより少し小さくし、隣の字や枠の下端に重ならないようにする
             glyph = max(4, int(size * step * 0.92))
             font = (family, -glyph, weight)
@@ -2746,6 +2749,13 @@ def _draw_text(canvas, item, x1, y1, x2, y2, scale, family) -> None:
             pass
         canvas.create_text(x, top + pitch / 2 + index * pitch, text=line, anchor=anchor,
                            font=(family, -glyph, weight), fill=color(index))
+
+
+def _vertical_step(room: float, size: float, pt: float, box_h_pt: float) -> float:
+    """縦書きの枠で、字を縮める割合。枠の高さに pt の字が何字入るかで決め、行の字数によらない。"""
+    capacity = max(1, int(box_h_pt // pt)) if pt > 0 else 1
+    need = capacity * size
+    return min(1.0, room / need) if need else 1.0
 
 
 _MEASURE_FONTS = {}

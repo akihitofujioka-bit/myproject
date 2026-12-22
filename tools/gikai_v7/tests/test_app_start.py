@@ -239,3 +239,16 @@ class QuestionEditorTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PreviewGlyphTest(unittest.TestCase):
+    def test_short_lines_are_not_drawn_bigger(self):
+        """紙面を見るの縦書きの字は、行の字数によらず枠ごとに同じ大きさで描く。"""
+        app_module = _load_app()
+        box_h_pt = 12 * 11              # 本文の枠: 11pt の字がちょうど 12 字入る
+        for scale in (0.6, 0.9, 1.3, 2.0):
+            room = box_h_pt * scale - 2
+            size = round(11 * scale)
+            step = app_module._vertical_step(room, size, 11.0, box_h_pt)
+            steps = {min(step, room / (chars * size)) for chars in (3, 6, 12)}
+            self.assertEqual(steps, {step}, scale)   # 短い行も 12 字の行も同じ
