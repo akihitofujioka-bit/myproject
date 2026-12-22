@@ -432,6 +432,34 @@ def budget_text(value: dict, section: str) -> str:
     return "\n".join(lines)
 
 
+def is_reporter_line(text: str) -> bool:
+    """「課長」が付いた行（例「総務課長　山田太郎」「建設課長より報告」）を、報告者の行とみなす。
+
+    「。」で終わる文や長い文は、説明の中で課長に触れているだけなので本文のままにする。
+    """
+    value = _text(text)
+    return "課長" in value and len(value) <= 40 and not value.endswith(("。", "、"))
+
+
+def _split_reporters(section: dict) -> List[dict]:
+    """まとまりの本文の中にある「課長」が付いた行から、報告者のまとまりを分ける。"""
+    result = [dict(section)]
+    lines: List[str] = []
+    for line in str(section.get("body", "")).splitlines():
+        if is_reporter_line(line):
+            current = result[-1]
+            current["body"] = "\n".join(lines).strip()
+            if not current["reporter"] and not current["body"]:
+                current["reporter"] = line.strip()   # 小見出しのすぐ後なら、同じまとまりの報告者
+            else:
+                result.append({"reporter": line.strip(), "heading": "", "body": ""})
+            lines = []
+        else:
+            lines.append(line)
+    result[-1]["body"] = "\n".join(lines).strip()
+    return [value for value in result if value["reporter"] or value["heading"] or value["body"]]
+
+
 def committee_reports(report: dict) -> List[dict]:
     """委員会報告 1 件の、報告者ごとのまとまり [{reporter, heading, body}] を返す。
 
@@ -439,13 +467,16 @@ def committee_reports(report: dict) -> List[dict]:
     小見出しごとに 1 つのまとまり（報告者は空）にして、中身を捨てずに読む。
     """
     if isinstance(report.get("reports"), list):
-        return [{"reporter": _text(value.get("reporter")), "heading": _text(value.get("heading")),
-                 "body": _text(value.get("body"))}
-                for value in report["reports"]
-                if isinstance(value, dict)
-                and any(_text(value.get(key)) for key in ("reporter", "heading", "body"))]
-    return [{"reporter": "", "heading": title, "body": body}
-            for title, body in split_sections(str(report.get("body", "") or ""))]
+        sections = [{"reporter": _text(value.get("reporter")), "heading": _text(value.get("heading")),
+                     "body": _text(value.get("body"))}
+                    for value in report["reports"]
+                    if isinstance(value, dict)
+                    and any(_text(value.get(key)) for key in ("reporter", "heading", "body"))]
+    else:
+        sections = [{"reporter": "", "heading": title, "body": body}
+                    for title, body in split_sections(str(report.get("body", "") or ""))]
+    # 本文の中の「課長」が付いた行は、報告者として分ける（入力の窓でも紙面でも同じに見える）
+    return [piece for section in sections for piece in _split_reporters(section)]
 
 
 def committee_text(values: Iterable[dict]) -> str:

@@ -1828,7 +1828,104 @@ class App:
         except Exception as error:
             messagebox.showerror("Wordを読み込めません", str(error), parent=self.root)
             return
+        if label == "委員会報告":
+            self._preview_committee_word(Path(path), parsed)
+            return
         self._preview_articles(label, Path(path), parsed)
+
+    def _preview_committee_word(self, path: Path, parsed: dict) -> None:
+        """委員会報告の Word を 1 行ずつ見せ、委員会名・委員長名・報告者などへ割り振ってから入れる。"""
+        label = "委員会報告"
+        lines = sources.committee_lines(parsed)
+        dialog = tk.Toplevel(self.root)
+        dialog.title("委員会報告の Word を確かめる")
+        self._big_window(dialog)
+        dialog.transient(self.root)
+        footer = ttk.Frame(dialog, padding=(10, 6))
+        footer.pack(side="bottom", fill="x")
+        body = ttk.Frame(dialog, padding=10)
+        body.pack(fill="both", expand=True)
+        notes = ["Word の 1 行ずつに、どこへ入れるかを割り振りました。違うところは、行を選んで下のボタンで直してください。",
+                 "・「委員会名」の行から新しい委員会になります。「報告者」の行から、その報告者のまとまりになります。",
+                 "・「委員長名」は、名前だけを取り出して入れます（例「委員長　山田太郎」→ 山田太郎）。"]
+        if parsed["photos"]:
+            notes.append(f"Word の中の写真 {len(parsed['photos'])} 枚は号の「写真」フォルダへ写します。"
+                         "紙面には「写真」の手順で置いてください。")
+        notes.extend(parsed["warnings"])
+        ttk.Label(body, text="\n".join(notes), wraplength=900, justify="left").pack(anchor="w")
+        frame = ttk.Frame(body)
+        frame.pack(fill="both", expand=True, pady=6)
+        style = ttk.Style(dialog)
+        style.configure("Committee.Treeview", font=(self.font, INPUT_PT), rowheight=INPUT_PT * 2 + 6)
+        style.configure("Committee.Treeview.Heading", font=(self.font, INPUT_PT))
+        tree = ttk.Treeview(frame, columns=("role", "text"), show="headings", style="Committee.Treeview")
+        tree.heading("role", text="入れる所")
+        tree.heading("text", text="Word の行")
+        tree.column("role", width=150, stretch=False)
+        tree.column("text", width=700)
+        bar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        tree.pack(side="left", fill="both", expand=True)
+        tree.tag_configure("strong", background="#fff4d6")
+        tree.tag_configure("muted", foreground="#999")
+
+        summary = ttk.Label(body, text="", foreground="#555")
+        summary.pack(anchor="w")
+
+        def refresh() -> None:
+            selected = tree.selection()
+            tree.delete(*tree.get_children())
+            for number, line in enumerate(lines):
+                tag = ("strong",) if line["role"] in ("委員会名", "委員長名", "報告者") else (
+                    ("muted",) if line["role"] == "入れない" else ())
+                tree.insert("", "end", iid=str(number), values=(line["role"], line["text"]), tags=tag)
+            if selected:
+                tree.selection_set([iid for iid in selected if tree.exists(iid)])
+            built = sources.build_committees(lines)
+            summary.configure(text="入れると: " + "、".join(
+                f"{value['committee'] or '（委員会名なし）'}（委員長 {value['chair'] or 'なし'}・報告者 "
+                f"{sum(1 for report in value['reports'] if report['reporter'])} 人）" for value in built)
+                if built else "入れるものがありません")
+
+        def assign(role: str) -> None:
+            chosen = tree.selection()
+            if not chosen:
+                messagebox.showinfo("行を選ぶ", "先に、直したい行を選んでください（Ctrl を押しながらで、いくつも選べます）。",
+                                    parent=dialog)
+                return
+            for iid in chosen:
+                lines[int(iid)]["role"] = role
+            refresh()
+
+        buttons = ttk.Frame(body)
+        buttons.pack(fill="x", pady=(4, 0))
+        ttk.Label(buttons, text="選んだ行を:").pack(side="left")
+        for role in sources.COMMITTEE_ROLES:
+            ttk.Button(buttons, text=role, command=lambda value=role: assign(value)).pack(side="left", padx=2)
+        refresh()
+
+        def accept() -> None:
+            committees = sources.build_committees(lines)
+            if not committees:
+                messagebox.showinfo("入れるものがありません", "「入れない」以外の行がありません。", parent=dialog)
+                return
+            try:
+                result = self.work.import_word_articles(path, label)
+            except Exception as error:
+                messagebox.showerror("Wordを読み込めません", str(error), parent=dialog)
+                return
+            self.data.setdefault("committees", []).extend(committees)
+            self.data.setdefault("photos", []).extend(
+                {"file": photo["file"], "member": label, "article": label}
+                for photo in result["photos"])
+            self.work.save_items(self.data)
+            dialog.destroy()
+            self.show(self.step)
+            self.fit_label.configure(text=f"{label}に {len(committees)} 件（委員会）を足しました")
+
+        ttk.Button(footer, text="これで入れる", command=accept).pack(side="right")
+        ttk.Button(footer, text="やめる", command=dialog.destroy).pack(side="right", padx=6)
 
     def _preview_articles(self, label: str, path: Path, parsed: dict) -> None:
         """読み込んだ中身を見せ、「これで入れる」を押したときだけ入れる。"""
@@ -2613,10 +2710,13 @@ def _draw_text(canvas, item, x1, y1, x2, y2, scale, family) -> None:
         first = ((x1 + x2) / 2 + total / 2 - pitch / 2) if item.center else (x2 - pitch / 2)
         inset = dx.HEADING_INSET_PT * scale if item.border and item.name == "大見出し" else 0.0
         room = max(1.0, (y2 - y1) - 2 - 2 * inset)
+        # 字の縮め方は、その行の字数ではなく枠に入る字数で決め、同じ枠の字はみな同じ大きさにする
+        # （行ごとに決めると、1 行いっぱいの行だけ縮み、短い行の字が大きく見えた）
+        base = _vertical_step(room, size, item.pt, (y2 - y1) / scale if scale else 0.0)
         for index, line in enumerate(item.lines):
             pieces = units(line)
             need = sum(unit_width(unit) for unit in pieces) * size
-            step = min(1.0, room / need) if need else 1.0
+            step = min(base, room / need) if need else base
             # 字の大きさは送りより少し小さくし、隣の字や枠の下端に重ならないようにする
             glyph = max(4, int(size * step * 0.92))
             font = (family, -glyph, weight)
@@ -2649,6 +2749,13 @@ def _draw_text(canvas, item, x1, y1, x2, y2, scale, family) -> None:
             pass
         canvas.create_text(x, top + pitch / 2 + index * pitch, text=line, anchor=anchor,
                            font=(family, -glyph, weight), fill=color(index))
+
+
+def _vertical_step(room: float, size: float, pt: float, box_h_pt: float) -> float:
+    """縦書きの枠で、字を縮める割合。枠の高さに pt の字が何字入るかで決め、行の字数によらない。"""
+    capacity = max(1, int(box_h_pt // pt)) if pt > 0 else 1
+    need = capacity * size
+    return min(1.0, room / need) if need else 1.0
 
 
 _MEASURE_FONTS = {}
