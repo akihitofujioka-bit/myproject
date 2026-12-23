@@ -66,7 +66,8 @@ def vote_counts(votes) -> list:
     for vote in votes:
         if vote.get("meeting"):
             continue
-        counts[vote.get("kind", "")] = counts.get(vote.get("kind", ""), 0) + 1
+        counts[vote.get("kind", "")] = (counts.get(vote.get("kind", ""), 0)
+                                        + votes_xlsx.bill_count(vote.get("title", "")))
     return [{"kind": kind, "count": count} for kind, count in counts.items()]
 
 

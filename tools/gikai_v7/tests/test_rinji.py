@@ -51,6 +51,29 @@ class ExcelTest(unittest.TestCase):
         self.assertEqual(counts, [{"kind": "条例", "count": 1}])   # まとめ文の件数は定例会だけ
         self.assertEqual(warnings, [])
 
+    def test_layout_like_town_office(self):
+        # 区分の列に「第3回臨時会（令和８年１０月２１日）」と書き、見出しは書き直さない形
+        members = ["見本 太郎", "見本 花子"]
+        with tempfile.TemporaryDirectory() as folder:
+            path = votes_xlsx.make_template(Path(folder) / "賛否.xlsx", members, "見本 花子")
+            add_rows(path, [
+                ["議案", "", "架空条例の一部改正　他4件", "可決", "○", ""],
+                ["補正予算", "", "一般会計、架空事業会計", "可決", "○", ""],
+                ["第3回臨時会（令和８年１０月２１日）"],
+                ["その他", "", "架空工事請負契約の締結について他１件", "可決", "○", ""],
+            ])
+            votes, counts, warnings = votes_xlsx.read_votes(path, members, "見本 花子")
+        self.assertEqual(len(votes), 3)
+        self.assertEqual(votes[2]["meeting"], "第3回臨時会（令和８年１０月２１日）")
+        self.assertEqual(counts, [{"kind": "議案", "count": 5}, {"kind": "補正予算", "count": 1}])
+        self.assertEqual(templates.rinji_summary(votes), "第３回臨時会では、その他２件の計２件が決まった。")
+        self.assertEqual(warnings, [])
+
+    def test_bill_count_reads_other_items(self):
+        for title, count in (("架空", 1), ("架空　他4件", 5), ("架空他１件", 2), ("架空 他十二件", 13),
+                             ("架空他三件", 4), ("他4件の架空", 1)):
+            self.assertEqual(votes_xlsx.bill_count(title), count, title)
+
     def test_vote_counts_skip_rinji(self):
         votes = [_vote("ア", kind="条例"), _vote("イ", "第１回臨時会")]
         self.assertEqual(edition.vote_counts(votes), [{"kind": "条例", "count": 1}])
@@ -119,6 +142,38 @@ class AppIndexTest(unittest.TestCase):
         self.assertEqual(app._vote_index(votes, "賛否表2", 2), 3)
         self.assertIsNone(app._vote_index(votes, "賛否表2", 3))
         self.assertIsNone(app._vote_index(votes, "賛否表", 0))
+
+
+class ConfirmTableTest(unittest.TestCase):
+    """議案と賛否の手順の確認の表に、臨時会の帯が入る（窓は画面に出さない）。"""
+
+    def test_band_before_rinji_rows(self):
+        try:
+            import tkinter as tk
+            root = tk.Tk()
+        except Exception:
+            self.skipTest("画面を出せない環境です")
+        root.withdraw()
+        from test_app_start import _load_app
+        app_module = _load_app()
+        saved_argv = sys.argv
+        sys.argv = ["app.pyw"]
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                app_module.RESUME_PATH = Path(folder) / "前回の続き.json"
+                app = app_module.App(root)
+                app.work = edition.Edition.create(Path(folder) / "号", layout.Issue(998, 1, "令和9年1月31日"))
+                app.work.save_settings(samples.SAMPLE_MEMBERS, samples.SAMPLE_MEMBERS[0])
+                app.data = app.work.item_data()
+                frame = tk.Frame(root)
+                app._votes_table(frame, [_vote("ア"), _vote("イ", "第3回臨時会")])
+                canvas = frame.winfo_children()[0]
+                texts = [canvas.itemcget(item, "text") for item in canvas.find_all()
+                         if canvas.type(item) == "text"]
+                self.assertTrue(any("第3回臨時会" in text for text in texts), texts)
+        finally:
+            sys.argv = saved_argv
+            root.destroy()
 
 
 if __name__ == "__main__":

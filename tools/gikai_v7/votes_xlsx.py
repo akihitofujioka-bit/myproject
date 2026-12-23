@@ -266,6 +266,26 @@ def _sheet_path(package: zipfile.ZipFile) -> str:
     return target if target.startswith("xl/") else "xl/" + target
 
 
+_KANJI = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def bill_count(title: str) -> int:
+    """件名の後ろの「他4件」も数えた件数（「…の一部改正　他4件」は 5 件）。"""
+    match = re.search(r"他\s*([0-9０-９]+|[一二三四五六七八九十]+)\s*件\s*$", str(title or "").strip())
+    if not match:
+        return 1
+    number = match.group(1).translate(str.maketrans("０１２３４５６７８９", "0123456789"))
+    if number.isdigit():
+        return 1 + int(number)
+    if number == "十":
+        return 11
+    if len(number) == 1:
+        return 1 + _KANJI.get(number, 0)
+    if number.startswith("十"):
+        return 1 + 10 + _KANJI.get(number[1], 0)
+    return 1 + _KANJI.get(number[0], 0) * 10 + (_KANJI.get(number[2], 0) if len(number) > 2 else 0)
+
+
 def meeting_label(text: str) -> str:
     """「第１回臨時会議案・発議案と賛否（11月5日）」などから、会議の名前「第１回臨時会（11月5日）」を取り出す。"""
     value = re.sub(r"[ \t\u3000]", "", str(text or ""))
@@ -403,7 +423,7 @@ def read_votes(path, members, chair) -> Tuple[List[dict], List[dict], List[str]]
         if meeting:
             vote["meeting"] = meeting
         else:
-            counts[kind] = counts.get(kind, 0) + 1   # まとめ文の件数は定例会の分だけ
+            counts[kind] = counts.get(kind, 0) + bill_count(title)   # まとめ文の件数は定例会の分だけ
         votes.append(vote)
     if not votes and any(any(row.values()) for row in rows[header_index + 1:]):
         warnings.insert(0, "議案を1件も読めませんでした。エクセルの見出しに「件名」（または「議案・発議案」）と議員名があるか確かめてください。")

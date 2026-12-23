@@ -642,14 +642,21 @@ class App:
 
         header_h = max(len(one_line(name)) for name in members + ["議決結果"]) * size + 14
         rows = []
-        for vote in votes:
+        band_h = size + 14
+        meeting = ""
+        for index, vote in enumerate(votes):
+            # 臨時会の議案が始まる所に、会議の名前の帯を入れる（紙面では表が分かれる）
+            if str(vote.get("meeting", "") or "") != meeting:
+                meeting = str(vote.get("meeting", "") or "")
+                rows.append(("band", meeting or "定例会", band_h))
             marks = vote.get("marks", {})
             title = wrap(vote.get("title", ""), title_w - 12)
             rows.append((one_line(vote.get("kind", "")), title,
                          [one_line(marks.get(name, "")) for name in members],
                          one_line(items.templates.vote_result(vote.get("result", ""))),
-                         len(title) * (size + 5) + 12))
-        canvas = tk.Canvas(parent, width=width, height=header_h + sum(r[4] for r in rows) + 2,
+                         len(title) * (size + 5) + 12, index))
+        canvas = tk.Canvas(parent, width=width, height=header_h + sum(r[-2] if r[0] != "band" else r[2]
+                                                                      for r in rows) + 2,
                            bg="white", highlightthickness=0)
         canvas.pack(anchor="w")
         font, small = (self.font, 11), (self.font, 10)
@@ -672,8 +679,15 @@ class App:
         canvas.create_text(xs[-2] + result_w / 2, 7, text="\n".join("議決結果"), font=small, anchor="n")
         y = header_h
         spans = []
-        for kind, title, marks, result, row_h in rows:
-            spans.append((y, y + row_h))
+        for row in rows:
+            if row[0] == "band":
+                cell(0, y, width, y + row[2], "#fdf1d8")
+                canvas.create_text(8, y + row[2] / 2, text="▼" + row[1] + "（紙面では別の表になります）",
+                                   font=font, anchor="w")
+                y += row[2]
+                continue
+            kind, title, marks, result, row_h, vote_index = row
+            spans.append((y, y + row_h, vote_index))
             cell(0, y, kind_w, y + row_h)
             canvas.create_text(kind_w / 2, y + row_h / 2, text=kind, font=font, width=kind_w - 6)
             cell(kind_w, y, kind_w + title_w, y + row_h)
@@ -688,7 +702,7 @@ class App:
 
         def open_row(event):
             y = canvas.canvasy(event.y)
-            index = next((i for i, (top, bottom) in enumerate(spans) if top <= y < bottom), None)
+            index = next((i for top, bottom, i in spans if top <= y < bottom), None)
             if index is not None:
                 self._edit_vote(index)
         canvas.bind("<Double-Button-1>", open_row)

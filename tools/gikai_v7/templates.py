@@ -13,6 +13,7 @@ import compose
 import docx_out as dx
 import ingest
 import layout
+import votes_xlsx
 from grid import Box, Geometry, Rect, mm2pt, split_lines, text_width, to_box
 from settings import Settings
 
@@ -234,7 +235,7 @@ def rinji_summary(votes) -> str:
         counts: Dict[str, int] = {}
         for _index, vote in group:
             kind = str(vote.get("kind", "") or "").strip()
-            counts[kind] = counts.get(kind, 0) + 1
+            counts[kind] = counts.get(kind, 0) + votes_xlsx.bill_count(vote.get("title", ""))
         total = sum(counts.values())
         detail = "、".join(f"{kind}{count}件" for kind, count in counts.items() if kind)
         what = f"{detail}の計{total}件" if detail else f"計{total}件の議案等"
