@@ -603,8 +603,10 @@ def shingi_bill_lines(bills) -> List[List[str]]:
             lines.append("◎" + _text(bill.get("title")))
         if _text(bill.get("description")):
             lines.append(_text(bill.get("description")))
-        if bill.get("questions"):
+        note = [line.strip() for line in str(bill.get("qa_note", "") or "").splitlines() if line.strip()]
+        if bill.get("questions") or note:
             lines.append("質疑")
+            lines.extend(note)   # 質疑の欄の、問・答で始まらない行
             lines.extend(_qa_lines(bill.get("questions", [])))
         output.append(lines)
     return output

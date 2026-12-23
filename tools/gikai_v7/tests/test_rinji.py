@@ -129,6 +129,37 @@ class PageTest(unittest.TestCase):
         self.assertNotIn("また", "".join(next(x for x in result.page.items
                                               if getattr(x, "name", "") == "まとめ文").lines))
 
+    def test_short_dan_above_tables_is_used(self):
+        # 賛否表の上に段の途中まで空いていれば、短い段として本文を入れる（見出しと重ならない）
+        votes = [_vote(f"架空{i}", kind="条例") for i in range(5)]
+        bills = [{"kind": "条例", "title": f"架空条例{i}", "questions": items.parse_bulk(
+            "\n".join(f"問　{'架空の質問' * 6}\n答　{'架空の答弁' * 6}" for _ in range(2)))["questions"]}
+                 for i in range(8)]
+        result = self.build(votes, bills)
+        short = [x for x in result.page.items if isinstance(x, dx.TextBox) and x.vertical
+                 and x.box.h < self.g.dan_h_pt - 1]
+        self.assertTrue(short)
+        title = next(x for x in result.page.items if getattr(x, "name", "") == "賛否表見出し")
+        for item in short:
+            self.assertLessEqual(item.box.y + item.box.h, title.box.y)
+            self.assertTrue(all(len(line) * item.pt <= item.box.h + 0.01 for line in item.lines))
+        self.assertFalse([w for w in result.warnings if "あふれ" in w])
+
+    def test_narrow_space_extends_dan_above(self):
+        # 短い段にするには狭い（1 行 6 字未満）ときは、上の段を伸ばして使う
+        votes = [_vote(f"架空{i}", kind="条例") for i in range(4)] + [_vote("臨", "第１回臨時会")]
+        bills = [{"kind": "条例", "title": f"架空条例{i}", "questions": items.parse_bulk(
+            "\n".join(f"問　{'架空の質問' * 6}\n答　{'架空の答弁' * 6}" for _ in range(2)))["questions"]}
+                 for i in range(8)]
+        result = self.build(votes, bills)
+        longer = [x for x in result.page.items if isinstance(x, dx.TextBox) and x.vertical
+                  and x.box.h > self.g.dan_h_pt + 1]
+        self.assertTrue(longer)
+        title = next(x for x in result.page.items if getattr(x, "name", "") == "賛否表見出し")
+        for item in longer:
+            self.assertLessEqual(item.box.y + item.box.h, title.box.y)
+            self.assertTrue(all(len(line) * item.pt <= item.box.h + 0.01 for line in item.lines))
+
     def test_rinji_heading_before_rinji_bills(self):
         bills = [{"title": "架空条例", "kind": "条例"},
                  {"title": "架空補正", "kind": "補正予算", "meeting": "第１回臨時会"},
@@ -162,6 +193,23 @@ class SaveKeepsMeetingTest(unittest.TestCase):
             result = work.compose(page["no"])
             names = [x.name for x in result.page.items if isinstance(x, dx.Table)]
         self.assertEqual(names, ["賛否表", "賛否表2"])
+
+
+class QaNoteTest(unittest.TestCase):
+    def test_qa_text_without_marks_stays_in_qa(self):
+        from test_app_start import _load_app
+        app_module = _load_app()
+        fake = type("Fake", (), {})()
+        bill = {"title": "架空", "description": "架空の質疑の文。\n架空の質疑の続き。",   # 前の作りで説明へ写った分
+                "qa_bulk": "架空の質疑の文。\n架空の質疑の続き。"}
+        fake.data = {"shingi": {"bills": [bill]}, "questions": []}
+        app_module.App._prepare_nested(fake)
+        self.assertEqual(bill["description"], "")
+        self.assertEqual(bill["qa_note"], "架空の質疑の文。\n架空の質疑の続き。")
+        lines = items.shingi_bill_lines([bill])[0]
+        self.assertEqual(lines[1:], ["質疑", "架空の質疑の文。", "架空の質疑の続き。"])
+        app_module.App._prepare_nested(fake)   # もう一度保存しても説明へ写らない
+        self.assertEqual(bill["description"], "")
 
 
 class AppIndexTest(unittest.TestCase):

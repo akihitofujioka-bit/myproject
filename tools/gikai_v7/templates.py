@@ -361,6 +361,9 @@ def _vote_table(form: dict, settings: Settings) -> tuple:
     return table, heights, header_pt
 
 
+SHORT_DAN_MIN_CHARS = 6   # 賛否表の上の短い段は、1 行にこの字数以上入るときだけ本文に使う
+
+
 def _rinji_title(name: str) -> str:
     """臨時会の賛否表の見出し。「第１回臨時会（11月5日）」→「第１回臨時会議案と賛否（11月5日）」。"""
     short = meeting_short(name)
@@ -417,47 +420,71 @@ def _shingi(form: dict, issue: layout.Issue, settings: Settings, g: Geometry) ->
 
     dans = [d for d in range(1, g.dans)
             if (to_box(g, Rect(d, 0, 1, 1)).y + to_box(g, Rect(d, 0, 1, 1)).h) * 25.4 / 72 <= top - 2]
-    used = 0
-    capacity = g.lines_per_dan * len(dans)
+    # 本文を入れる段（段の番号, 1 行の高さ pt）。賛否表の上に段の途中まで空いていれば、短い段として使う
+    slots = [(dan, g.dan_h_pt) for dan in dans]
+    short = (dans[-1] + 1) if dans else 1
+    if short < g.dans:
+        room = mm2pt(top - 2) - to_box(g, Rect(short, 0, 1, 1)).y
+        if room >= 11.0 * SHORT_DAN_MIN_CHARS:
+            slots.append((short, room))
+        elif dans:
+            # 短い段にするには狭いときは、すぐ上の段を賛否表の見出しの手前まで伸ばし、1 行の字数を増やす
+            longer = mm2pt(top - 2) - to_box(g, Rect(dans[-1], 0, 1, 1)).y
+            if longer >= g.dan_h_pt + 11.0:
+                slots[-1] = (dans[-1], longer)
+    per_dan = g.lines_per_dan
+    full_chars = lambda pt: max(1, int(g.dan_h_pt / pt))
+    slot, line = 0, 0
+    overflow = 0
+
+    def place(lines, pt, kind, part, index, boxed=False, heading=False, span=0):
+        dan, height = slots[slot]
+        rect = Rect(dan, line, 1, span or len(lines))
+        grid_box = to_box(g, rect)
+        page.items.append(dx.TextBox(Box(grid_box.x, grid_box.y, grid_box.w, height), lines, dx.GOTHIC,
+                                     pt, g.line_pitch_pt, boxed, boxed, kind, True, "左",
+                                     heading and not boxed))
+        placements.append(compose.Placement(part, rect, index))
+
     for index, part in enumerate(_body_parts(form.get("body", ""))):
         # 見出しは場所を取りすぎないよう本文に近い大きさにする。区分の囲みだけ 12pt で 2 行分、
         # 「◎件名」と「質疑」は本文と同じ 11pt の太字で、必要な行数だけ使う。
         boxed = part.kind == "中見出し" and part.reason in ("【区分】の印", "【会議】の印")
         heading = part.kind in ("中見出し", "議案")
         pt = 12.0 if boxed else 11.0
-        chars = max(1, int(g.dan_h_pt / pt))
-        lines = split_lines(part.text, chars, indent=part.kind in ("本文", "答弁"))
-        span = max(2, len(lines) + 1) if boxed else len(lines)
+        indent = part.kind in ("本文", "答弁")
         if heading:
-            remaining = g.lines_per_dan - used % g.lines_per_dan
-            if span > remaining:
-                used += remaining
-        if used >= capacity or (heading and used + span > capacity):
-            used += span
+            # 見出しは段をまたがない。残りの行に入らなければ次の段の頭へ
+            while slot < len(slots):
+                lines = split_lines(part.text, max(1, int(slots[slot][1] / pt)), indent=indent)
+                span = max(2, len(lines) + 1) if boxed else len(lines)
+                if line + span <= per_dan:
+                    break
+                slot, line = slot + 1, 0
+            if slot >= len(slots):
+                lines = split_lines(part.text, full_chars(pt), indent=indent)
+                overflow += max(2, len(lines) + 1) if boxed else len(lines)
+                continue
+            place(lines, pt, part.kind, part, index, boxed, True, span)
+            line += span
+            if line >= per_dan:
+                slot, line = slot + 1, 0
             continue
-        if heading:
-            dan, line = dans[used // g.lines_per_dan], used % g.lines_per_dan
-            rect = Rect(dan, line, 1, span)
-            page.items.append(dx.TextBox(to_box(g, rect), lines, dx.GOTHIC, pt, g.line_pitch_pt,
-                                         boxed, boxed, part.kind, True, "左", not boxed))
-            placements.append(compose.Placement(part, rect, index))
-            used += span
-            continue
-        # 本文・問・答は、段の終わりで次の段へ続ける（1 つの段からはみ出さない）。入らない行は数えるだけ。
-        rest = lines
-        while rest:
-            if used >= capacity:
-                used += len(rest)
+        # 本文・問・答は、段の終わりで次の段へ続ける（1 つの段からはみ出さない）。
+        # 短い段では 1 行の字数が減るので、続きはその段の字数で分け直す。入らない行は数えるだけ。
+        text, first = part.text, True
+        while text:
+            if slot >= len(slots):
+                overflow += len(split_lines(text, full_chars(pt), indent=indent and first))
                 break
-            dan, line = dans[used // g.lines_per_dan], used % g.lines_per_dan
-            take = min(len(rest), g.lines_per_dan - line)
-            rect = Rect(dan, line, 1, take)
-            page.items.append(dx.TextBox(to_box(g, rect), rest[:take], dx.GOTHIC, pt, g.line_pitch_pt,
-                                         False, False, part.kind, True, "左", False))
-            placements.append(compose.Placement(part, rect, index))
-            used += take
-            rest = rest[take:]
-    overflow = max(0, used - capacity)
+            lines = split_lines(text, max(1, int(slots[slot][1] / pt)), indent=indent and first)
+            take = min(len(lines), per_dan - line)
+            place(lines[:take], pt, part.kind, part, index)
+            line += take
+            if line >= per_dan:
+                slot, line = slot + 1, 0
+            text, first = "".join(lines[take:]), False
+    free = 0 if slot >= len(slots) else (per_dan - line) + per_dan * (len(slots) - slot - 1)
 
     if not blocks:
         _htext(page, _box(15, top, 180, 7), title, 11, font=dx.GOTHIC,
@@ -496,7 +523,7 @@ def _shingi(form: dict, issue: layout.Issue, settings: Settings, g: Geometry) ->
                         "説明や質疑を短くしてください。")
     overflow += table_overflow
     warnings.extend(dx.page_textbox_warnings(page))
-    return compose.PageResult(page, overflow, max(0, capacity - used), warnings, placements)
+    return compose.PageResult(page, overflow, free, warnings, placements)
 
 
 KESSAN_ROW_PT = 17.0   # 会計別決算額の 1 行の高さ

@@ -276,7 +276,7 @@ class App:
         self.getters.append(lambda w=widget, s=setter: s(w.get("1.0", "end-1c").strip()))
 
     def _item_dialog(self, value: dict, fields, done, parent=None, title: str = "項目を入力",
-                     focus_text: str = ""):
+                     focus_text: str = "", hidden=()):
         """項目 1 件を入れる窓。fields は（キー, 見出し, 複数行か[, 選択肢[, 書き込み可]]）。
         「この内容にする」で value を書き換えて done() を呼ぶ。focus_text があれば、その字のある行を選んで見せる。"""
         owner = parent or self.root
@@ -296,6 +296,28 @@ class App:
         for field in fields:
             key, label, multiline = field[:3]
             choices = field[3] if len(field) > 3 else None
+            if key in hidden and not str(value.get(key, "") or "").strip():
+                # ふだんは使わない欄は、空なら隠し、ボタンを押したときだけ出す
+                holder = ttk.Frame(body)
+                holder.pack(fill="x")
+                frame = ttk.Frame(holder)
+                widget = tk.Text(frame, height=4, wrap="word", font=(self.font, INPUT_PT),
+                                 undo=True, padx=6, pady=4,
+                                 relief="solid", borderwidth=1, highlightthickness=1)
+                widget.pack(fill="both", expand=True)
+
+                def reveal(holder=holder, frame=frame, widget=widget, label=label, opener=None):
+                    for child in holder.winfo_children():
+                        if child is not frame:
+                            child.destroy()
+                    ttk.Label(holder, text=label, font=(self.font, INPUT_PT)).pack(anchor="w", pady=(6, 2))
+                    frame.pack(in_=holder, fill="both", expand=True)
+                    holder.pack_configure(fill="both", expand=True)
+                    widget.focus_set()
+                ttk.Button(holder, text="＋" + label.split("（")[0] + "を入れる", command=reveal
+                           ).pack(anchor="w", pady=(6, 2))
+                widgets[key] = (widget, True)
+                continue
             ttk.Label(body, text=label, font=(self.font, INPUT_PT)).pack(anchor="w", pady=(6, 2))
             if multiline:
                 frame = ttk.Frame(body)
@@ -342,7 +364,8 @@ class App:
         dialog.grab_set()
         return dialog
 
-    def _list_editor(self, label, values, fields, summary, max_items=None, editor=None) -> None:
+    def _list_editor(self, label, values, fields, summary, max_items=None, editor=None,
+                     on_change=None, hidden=()) -> None:
         """一覧と「＋追加・編集・削除・上へ・下へ」。editor を渡すと、編集の窓をその関数で開く
         （editor(value, done) を呼び、入れ終わったら done() を呼んでもらう）。"""
         box = ttk.LabelFrame(self.inner, text=label, padding=7)
@@ -385,13 +408,17 @@ class App:
                 if new:
                     values.append(value)
                 refresh(len(values) - 1 if new else selected[0])
-            self._item_dialog(value, fields, done)
+                if on_change:
+                    on_change()
+            self._item_dialog(value, fields, done, hidden=hidden)
 
         def remove():
             selected = listing.curselection()
             if selected:
                 values.pop(selected[0])
                 refresh(max(0, selected[0] - 1))
+                if on_change:
+                    on_change()
 
         def move(delta):
             selected = listing.curselection()
@@ -401,6 +428,8 @@ class App:
             if 0 <= new < len(values):
                 values[old], values[new] = values[new], values[old]
                 refresh(new)
+                if on_change:
+                    on_change()
         listing.bind("<Double-Button-1>", lambda _e: edit())   # 行をダブルクリックしても編集
         for text, command in (("＋追加", lambda: edit(True)), ("編集", edit), ("削除", remove),
                               ("上へ", lambda: move(-1)), ("下へ", lambda: move(1))):
@@ -860,14 +889,26 @@ class App:
         self._period_choice(value)
         self._counts_editor(value)
         # 審議ページに入りきらない行数を、その場で知らせる（1 ページに収める決まり）
-        page = next((p for p in self.work.pages if p["section"] == layout.SHINGI), None)
-        if page is not None:
+        fit = ttk.Label(self.inner, wraplength=900, justify="left")
+        fit.pack(anchor="w", pady=4)
+
+        def show_fit():
+            page = next((p for p in self.work.pages if p["section"] == layout.SHINGI), None)
+            if page is None:
+                fit.configure(text="")
+                return
             result = self.work.compose(page["no"])
             lost = [w for w in result.warnings if "入りません" in w]
-            ttk.Label(self.inner, text=("・" + "\n・".join(lost)) if lost else
-                      "審議の本文と賛否表は、審議ページ（1ページ）に入っています。",
-                      foreground="#a33" if lost else "#363", wraplength=900,
-                      justify="left").pack(anchor="w", pady=4)
+            fit.configure(text=("・" + "\n・".join(lost)) if lost else
+                          "審議の本文と賛否表は、審議ページ（1ページ）に入っています。",
+                          foreground="#a33" if lost else "#363")
+        show_fit()
+
+        def changed():
+            # 案件を足す・直す・消す・並べ替えたら、保存して入るかどうかをすぐ出し直す
+            self.save(silent=True)
+            show_fit()
+            self._fit_summary()
         vote_titles = [v.get("title", "") for v in self.data.get("votes", []) if v.get("title")]
         meetings = list(dict.fromkeys(v["meeting"] for v in self.data.get("votes", []) if v.get("meeting")))
         ttk.Label(self.inner, text=("間にあった臨時会の案件は、「会議」に「第１回臨時会（11月5日）」のように書き、"
@@ -880,7 +921,8 @@ class App:
                             vote_titles, True), ("description", "説明", True),
                            ("qa_bulk", "質疑（問・答で開始）", True)],
                           lambda v: (("【" + v["meeting"] + "】") if v.get("meeting") else "")
-                          + (v.get("title") or "（件名なし）"))
+                          + (v.get("title") or "（件名なし）"),
+                          on_change=changed, hidden=("description",))
 
     def _period_choice(self, value: dict) -> None:
         """会期（例 Ｒ８．９．４～９．１１）を、始まりと終わりの年月日のプルダウンで選ぶ。"""
@@ -2094,8 +2136,16 @@ class App:
             if bill.get("qa_bulk"):
                 parsed = items.parse_bulk(bill["qa_bulk"])
                 bill["questions"] = parsed["questions"]
-                if parsed["body"] and parsed["body"] not in bill.get("description", ""):
-                    bill["description"] = (bill.get("description", "") + "\n" + parsed["body"]).strip()
+                # 問・答で始まらない行は、説明へ写さず質疑のまま紙面に出す（前は説明へ書き足していた）
+                note = parsed["body"].strip()
+                bill["qa_note"] = note
+                description = str(bill.get("description", "") or "")
+                if note and description.strip() == note:
+                    bill["description"] = ""   # 前の作りで説明へ写った分を消す
+                elif note and description.endswith("\n" + note):
+                    bill["description"] = description[:-len(note) - 1].rstrip()
+            else:
+                bill.pop("qa_note", None)
         for person in self.data.get("questions", []):
             if person.get("qa_bulk"):
                 person["questions"] = items.limit_questions(
@@ -2619,14 +2669,16 @@ class App:
                    and item.box.y <= point_y <= item.box.y + item.box.h]
             table = next((item for item in hit if isinstance(item, dx.Table)
                           and item.name.startswith("賛否表")), None)
-            in_votes = table is not None
+            # 賛否表の見出し・凡例も賛否表の所とみなす（短い段の格子の下に重なるため）
+            in_votes = table is not None or any(
+                isinstance(item, dx.TextBox) and item.name.startswith(("賛否表見出し", "賛否凡例")) for item in hit)
             if table is not None:
                 row = _table_row(table, point_y)
                 index = _vote_index(self.data.get("votes", []) or [], table.name, row)
                 if index is not None:
                     self._edit_vote(index, parent=dialog, done=draw)
                     return
-            if page["section"] == layout.SHINGI:
+            if page["section"] == layout.SHINGI and not in_votes:
                 bills = self.data.get("shingi", {}).get("bills", []) or []
                 heading = next((item for item in hit if isinstance(item, dx.TextBox) and item.name == "議案"), None)
                 index = _bill_index(bills, heading, result.page.items)
