@@ -69,6 +69,19 @@ class ExcelTest(unittest.TestCase):
         self.assertEqual(templates.rinji_summary(votes), "第３回臨時会では、その他２件の計２件が決まった。")
         self.assertEqual(warnings, [])
 
+    def test_rinji_row_with_marks_or_result_still_splits(self):
+        # 臨時会の行の議員の列や議決結果に何か入っていても、件名が空なら会議の区切りとみなす
+        members = ["見本 太郎", "見本 花子"]
+        with tempfile.TemporaryDirectory() as folder:
+            path = votes_xlsx.make_template(Path(folder) / "賛否.xlsx", members, "見本 花子")
+            add_rows(path, [
+                ["議案", "", "架空条例", "可決", "○", ""],
+                ["第3回臨時会（令和８年１０月２１日）", "", "", "可決", "○", "議長"],
+                ["その他", "", "架空契約", "可決", "○", ""],
+            ])
+            votes, _counts, _warnings = votes_xlsx.read_votes(path, members, "見本 花子")
+        self.assertEqual([v.get("meeting", "") for v in votes], ["", "第3回臨時会（令和８年１０月２１日）"])
+
     def test_bill_count_reads_other_items(self):
         for title, count in (("架空", 1), ("架空　他4件", 5), ("架空他１件", 2), ("架空 他十二件", 13),
                              ("架空他三件", 4), ("他4件の架空", 1)):
