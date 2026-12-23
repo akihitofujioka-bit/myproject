@@ -2692,7 +2692,7 @@ class App:
                     return
             if not in_votes:
                 spot = next((placement for placement in reversed(result.placements)
-                             if _inside(to_box(self.work.geometry, placement.rect), point_x, point_y)), None)
+                             if _inside(_placement_box(self.work.geometry, placement), point_x, point_y)), None)
                 if spot is not None and spot.part.kind == "写真":
                     # 写真をダブルクリックしたら、その写真の説明を直す
                     chosen_part.update(page=page_var.get(), part=spot.index, kind="写真")
@@ -2739,7 +2739,7 @@ class App:
             if spot is None:
                 return False
             close_inline()
-            box = to_box(self.work.geometry, placement.rect)
+            box = _placement_box(self.work.geometry, placement)
             scale, ox, oy = view["scale"], view["ox"], view["oy"]
             right, top = ox + (box.x + box.w) * scale, oy + box.y * scale
             # 押した段落の所に重ねる。点線で直している段落を囲む
@@ -3166,6 +3166,15 @@ def _draw_table(canvas, table, x, y, scale, family) -> None:
                 pt = table.cell_pts[row_index][column]
             size = max(4, round(pt * scale))
             vertical = bool(table.vertical_cells) and (row_index, column) in table.vertical_cells
+            if vertical and "\n" in value:
+                # 縦書きのセルの改行は左の列へ（臨時会の表の議員名は姓と名の 2 列）
+                parts = value.split("\n")
+                step = width / (len(parts) + 1)
+                for number, part in enumerate(parts):
+                    canvas.create_text(left + width - step * (number + 1), top + 3, text="\n".join(part),
+                                       font=(family, -size), anchor="n")
+                left += width
+                continue
             text = "\n".join(value) if vertical else value
             canvas.create_text(left + width / 2, top + height / 2, text=text,
                                font=(family, -size), width=max(10, width - 2))
@@ -3287,7 +3296,7 @@ def _shingi_spot(bills, work, placements, x: float, y: float):
     案件 1 件ずつ部品の数を数えて、押した部品が何件目のものかを求める。
     """
     hit = next((p for p in placements
-                if _inside(to_box(work.geometry, p.rect), x, y)), None)
+                if _inside(_placement_box(work.geometry, p), x, y)), None)
     if hit is None or hit.part.kind == "議案":
         return None
     start = 0
@@ -3301,6 +3310,11 @@ def _shingi_spot(bills, work, placements, x: float, y: float):
             return index, (asked - 1 if asked else (0 if hit.part.reason == "質疑の印" else -1))
         start += len(parts)
     return None
+
+
+def _placement_box(geometry, placement):
+    """部品の紙面の位置。審議ページの短い段・臨時会の段は格子とずれるので、組んだときの位置を使う。"""
+    return getattr(placement, "box", None) or to_box(geometry, placement.rect)
 
 
 def _inside(box, x: float, y: float) -> bool:

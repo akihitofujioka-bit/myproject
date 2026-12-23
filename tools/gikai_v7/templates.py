@@ -226,21 +226,23 @@ def meeting_short(name: str) -> str:
     return re.sub(r"[（(][^（()）]*[)）]\s*$", "", str(name or "")).strip()
 
 
+def rinji_sentence(name: str, group) -> str:
+    """臨時会の文。「第３回臨時会が１０月２１日に開催され、その他２件が可決された。」"""
+    counts: Dict[str, int] = {}
+    for _index, vote in group:
+        kind = str(vote.get("kind", "") or "").strip()
+        counts[kind] = counts.get(kind, 0) + votes_xlsx.bill_count(vote.get("title", ""))
+    total = sum(counts.values())
+    detail = "、".join(f"{kind}{count}件" for kind, count in counts.items() if kind) or f"議案等{total}件"
+    short = meeting_short(name)
+    date = re.search(r"([0-9０-９]+月[0-9０-９]+日)", str(name)[len(short):])
+    head = f"{short}が{date.group(1)}に開催され、" if date else f"{short}では、"
+    return _full_digits(f"{head}{detail}が可決された。")
+
+
 def rinji_summary(votes) -> str:
-    """臨時会ごとに「また、第１回臨時会では、補正予算１件の計１件が決まった。」を作る。"""
-    sentences = []
-    for name, group in vote_groups(votes):
-        if not name:
-            continue
-        counts: Dict[str, int] = {}
-        for _index, vote in group:
-            kind = str(vote.get("kind", "") or "").strip()
-            counts[kind] = counts.get(kind, 0) + votes_xlsx.bill_count(vote.get("title", ""))
-        total = sum(counts.values())
-        detail = "、".join(f"{kind}{count}件" for kind, count in counts.items() if kind)
-        what = f"{detail}の計{total}件" if detail else f"計{total}件の議案等"
-        sentences.append(f"{meeting_short(name)}では、{what}が決まった。")
-    return _full_digits("".join(sentences))
+    """臨時会ごとの文をつなげたもの（確かめ用）。"""
+    return "".join(rinji_sentence(name, group) for name, group in vote_groups(votes) if name)
 
 
 def _full_digits(text: str) -> str:
@@ -322,52 +324,79 @@ def vote_result(value) -> str:
     return text[2:] if text.startswith("原案") and len(text) > 2 else text
 
 
-def _vote_table(form: dict, settings: Settings) -> tuple:
-    """賛否表（Word の表）と、行ごとの高さ、見出し行の高さを返す。置く位置はあとで決める。"""
+def _vote_table(form: dict, settings: Settings, compact: bool = False) -> tuple:
+    """賛否表（Word の表）と、行ごとの高さ、見出し行の高さを返す。置く位置はあとで決める。
+
+    compact は臨時会の表。見出しの行の議員名を姓と名の 2 列に分けて縦に短くし、表を低くする。
+    """
     members = list(settings.vote_members)
+    # 字の大きさ（見出し行の議員名・印, 件名, 区分と議決結果）と、行の最低の高さ
+    name_pt, title_pt, side_pt, min_h = 8.0, 9.0, 10.0, 15.0
     # 区分は「条例など」「補正予算」の 4 字が 1 行に入る幅にする
     widths = [24.0, 72.0] + [max(10.0, 62.0 / len(members))] * len(members) + [22.0]
     scale = mm2pt(180) / sum(widths)
     widths = [width * scale for width in widths]
     # 左上は元の賛否のエクセルと同じく、区分と件名の列をつないだ 1 つのセルに斜めの線を引き、
     # 右上に「議員名」、左下に「議案・発議案」を入れる。
-    rows = [["", ""] + members + ["議決結果"]]
+    header_names = [_two_columns(name) for name in members] if compact else members
+    rows = [["", ""] + header_names + ["議決結果"]]
     for item in form.get("votes", []) or []:
         marks = item.get("marks", {})
         rows.append([str(item.get("kind", "")), str(item.get("title", ""))]
                     + [str(marks.get(name, "")) for name in members]
                     + [vote_result(item.get("result", ""))])
-    cell_pts = [[8.0] * len(rows[0])]
+    cell_pts = [[COMPACT_NAME_PT if compact else name_pt] * len(rows[0])]
     # 件名は 9pt、区分と議決結果は 10pt にして、件数が多くても 1 ページに収まりやすくする。
-    cell_pts.extend([[10.0, 9.0] + [8.0] * len(members) + [10.0] for _row in rows[1:]])
+    cell_pts.extend([[side_pt, title_pt] + [name_pt] * len(members) + [side_pt] for _row in rows[1:]])
     # 見出し行の議員名は縦書き。いちばん長い名前が入る高さにする。
     longest = max(len(name) for name in members)
-    header_pt = longest * 8.0 * 1.15 + 6.0
+    if compact:
+        longest = max(len(part) for name in header_names for part in name.split("\n"))
+        header_pt = max(longest * COMPACT_NAME_PT * 1.15 + 6.0, 3 * COMPACT_NAME_PT * 1.4 + 4)
+    else:
+        header_pt = longest * name_pt * 1.15 + 6.0
     vertical = {(0, 2 + index) for index in range(len(members))}
     # 長い件名は列の幅で改行を入れ、その行数に合わせて行を高くする（Word と紙面の見本で同じ高さ）。
     heights = [header_pt]
     for row in rows[1:]:
         line_counts = []
-        for column, pt in ((0, 10.0), (1, 9.0), (len(row) - 1, 10.0)):
+        for column, pt in ((0, side_pt), (1, title_pt), (len(row) - 1, side_pt)):
             units = max(1, int((widths[column] - 4) / pt))
             # 入っている改行（エクセルのセル内の改行や、画面で入れた改行）はそのまま生かす
             lines = _fit_lines(str(row[column]), units)
             row[column] = "\n".join(lines)
             line_counts.append(len(lines))
-        heights.append(max(15.0, max(line_counts) * 9.0 * 1.4 + 4))
-    table = dx.Table(_box(15, 200, 180, 80), widths, rows, 8.0, dx.GOTHIC, True, "賛否表",
+        heights.append(max(min_h, max(line_counts) * title_pt * 1.4 + 4))
+    table = dx.Table(_box(15, 200, 180, 80), widths, rows, name_pt, dx.GOTHIC, True, "賛否表",
                      cell_pts, vertical, heights, {(0, 0): 2}, None,
                      {(0, 0): ("議員名", "議　案・発議案")})
+    if compact:
+        table.cell_margin_pt = 1.0   # 議員名の 2 列が細い列に入るよう、セルの内側の余白を詰める
     return table, heights, header_pt
+
+
+COMPACT_NAME_PT = 7.0   # 臨時会の表の、見出しの行の議員名の字の大きさ
+
+
+def _two_columns(name: str) -> str:
+    """議員名を姓と名の 2 列にする（縦書きのセルで改行すると左の列へ移る）。空白が無ければ半分で分ける。"""
+    parts = [part for part in re.split(r"[ \u3000]+", str(name).strip()) if part]
+    if len(parts) >= 2:
+        return parts[0] + "\n" + "".join(parts[1:])
+    text = "".join(parts)
+    half = (len(text) + 1) // 2
+    return text if len(text) <= 2 else text[:half] + "\n" + text[half:]
 
 
 SHORT_DAN_MIN_CHARS = 6   # 賛否表の上の短い段は、1 行にこの字数以上入るときだけ本文に使う
 
 
+RINJI_SENTENCE_MM = 9.0   # 臨時会の文（横書き 1 行を枠で囲む）の高さ
+
+
 def _rinji_title(name: str) -> str:
-    """臨時会の賛否表の見出し。「第１回臨時会（11月5日）」→「第１回臨時会議案と賛否（11月5日）」。"""
-    short = meeting_short(name)
-    return short + "議案と賛否" + str(name)[len(short):].strip()
+    """臨時会の賛否表の見出し。「第１回臨時会（11月5日）」→「第１回臨時会議案・発議案と賛否」（日付は上の文に書く）。"""
+    return meeting_short(name) + "議案・発議案と賛否"
 
 
 def _shingi(form: dict, issue: layout.Issue, settings: Settings, g: Geometry) -> compose.PageResult:
@@ -387,104 +416,135 @@ def _shingi(form: dict, issue: layout.Issue, settings: Settings, g: Geometry) ->
     _htext(page, _box(19, 41, 70, 7), _full_digits(period), 12, bold=True,
            name="会期", warnings=warnings)
     summary = summary_text(form.get("counts", []), layout.TEIREIKAI.get(issue.month))
-    rinji = rinji_summary(form.get("votes", []))
-    if rinji:   # 間にあった臨時会の結果を後ろに足す
-        summary = (summary + "また、" + rinji) if summary else rinji
-    # 臨時会の文を足して 2 行に入らないときは、字を少し小さくする
-    summary_pt = 12.0 if len(_fit_lines("　" + summary, int(mm2pt(180) / 12.0))) <= 2 else 10.5
-    _htext(page, _box(15, 54, 180, 14), "　" + summary if summary else "", summary_pt, border=True,
+    # 臨時会の文は、まとめ文ではなく臨時会の賛否表の上に入れる
+    _htext(page, _box(15, 54, 180, 14), "　" + summary if summary else "", 12, border=True,
            name="まとめ文", warnings=warnings)
 
-    # 賛否表を先に組み、ページのいちばん下に寄せる。その上に残った段をすべて審議の本文（議案と質疑）に使う。
-    # 臨時会の議案があれば、定例会の表の下に臨時会の表を別に置く（表ごとに見出しを付ける）。
+    # 上は定例会（本文 → 賛否表）、下は臨時会（臨時会の案件の本文 → 臨時会の文・賛否表）に分ける。
+    # 賛否表の高さを先に決め、ページのいちばん下に臨時会、その上に定例会の表を置き、残りの段を定例会の本文に使う。
     number = {3: 1, 6: 2, 9: 3, 12: 4}.get(layout.TEIREIKAI.get(issue.month), 0)
     teirei_title = f"第{str(number).translate(layout.ZEN)}回定例会議案・発議案と賛否"
     page_bottom = g.page_h_mm - g.margin_bottom_mm
     table_overflow = 0
-    blocks = []   # (見出し, 見出しの高さmm, 表, 行の高さ, 見出し行の高さ)
+    blocks = []   # (見出し, 臨時会の文, 表, 行の高さ, 見出し行の高さ, 臨時会か)
     groups = vote_groups(form.get("votes", [])) or [("", [])]
     if settings.vote_members:
         for number_in_page, (name, group) in enumerate(groups):
-            table, heights, header_pt = _vote_table({"votes": [vote for _i, vote in group]}, settings)
+            table, heights, header_pt = _vote_table({"votes": [vote for _i, vote in group]}, settings,
+                                                    compact=bool(name))
             table.name = "賛否表" if number_in_page == 0 else f"賛否表{number_in_page + 1}"
-            title = teirei_title if not name else _full_digits(_rinji_title(name))
-            blocks.append((title, 13.0 if number_in_page == 0 else 8.0, table, heights, header_pt))
-        need = sum(title_h + (sum(heights) + 2) * 25.4 / 72 for _t, title_h, _tb, heights, _hp in blocks)
-    else:
-        need = 13.0 + 45.0
-    # 本文の 1 段ぶんは必ず残す
+            # 臨時会は、表の上に「第３回臨時会が１０月２１日に開催され、…が可決された。」の文を 1 行入れる
+            title = _full_digits(_rinji_title(name)) if name else teirei_title
+            sentence = rinji_sentence(name, group) if name else ""
+            blocks.append((title, sentence, table, heights, header_pt, bool(name)))
+
+    def block_mm(block):
+        return (RINJI_SENTENCE_MM if block[1] else 0) + 13.0 + (sum(block[3]) + 2) * 25.4 / 72
+    teirei_blocks = [block for block in blocks if not block[5]]
+    rinji_blocks = [block for block in blocks if block[5]]
+    teirei_need = sum(block_mm(block) for block in teirei_blocks) if settings.vote_members else 13.0 + 45.0
+    rinji_need = sum(block_mm(block) for block in rinji_blocks)
+
+    # 本文を、最初の「【会議】」（臨時会の案件）より前（定例会）と後ろ（臨時会）に分ける
+    parts = list(enumerate(_body_parts(form.get("body", ""))))
+    cut = next((number for number, (_i, part) in enumerate(parts) if part.reason == "【会議】の印"), len(parts))
+    teirei_parts, rinji_parts = parts[:cut], parts[cut:]
+    per_dan = g.lines_per_dan
+    full_chars = lambda pt: max(1, int(g.dan_h_pt / pt))
+
+    def style(part):
+        # 見出しは場所を取りすぎないよう本文に近い大きさにする。区分・会議の囲みだけ 12pt で 2 行分、
+        # 「◎件名」と「質疑」は本文と同じ 11pt の太字で、必要な行数だけ使う。
+        boxed = part.kind == "中見出し" and part.reason in ("【区分】の印", "【会議】の印")
+        return boxed, part.kind in ("中見出し", "議案"), (12.0 if boxed else 11.0), part.kind in ("本文", "答弁")
+
+    def flow(items_, slots, dry=False):
+        """部品を段（上端 pt, 高さ pt, 格子の段の番号）へ流す。入らなかった行数と、余った行数を返す。"""
+        slot, line, lost = 0, 0, 0
+
+        def place(lines, pt, part, index, boxed=False, heading=False, span=0):
+            if dry:
+                return
+            top_pt, height, dan = slots[slot]
+            rect = Rect(dan, line, 1, span or len(lines))
+            grid_box = to_box(g, rect)
+            box = Box(grid_box.x, top_pt, grid_box.w, height)
+            page.items.append(dx.TextBox(box, lines, dx.GOTHIC, pt, g.line_pitch_pt, boxed, boxed,
+                                         part.kind, True, "左", heading and not boxed))
+            placement = compose.Placement(part, rect, index)
+            placement.box = box   # 格子の段とずれる所（短い段・臨時会の段）でも、紙面の位置で押せるように
+            placements.append(placement)
+
+        for index, part in items_:
+            boxed, heading, pt, indent = style(part)
+            if heading:
+                # 見出しは段をまたがない。残りの行に入らなければ次の段の頭へ
+                while slot < len(slots):
+                    lines = split_lines(part.text, max(1, int(slots[slot][1] / pt)), indent=indent)
+                    span = max(2, len(lines) + 1) if boxed else len(lines)
+                    if line + span <= per_dan:
+                        break
+                    slot, line = slot + 1, 0
+                if slot >= len(slots):
+                    lines = split_lines(part.text, full_chars(pt), indent=indent)
+                    lost += max(2, len(lines) + 1) if boxed else len(lines)
+                    continue
+                place(lines, pt, part, index, boxed, True, span)
+                line += span
+                if line >= per_dan:
+                    slot, line = slot + 1, 0
+                continue
+            # 本文・問・答は、段の終わりで次の段へ続ける（1 つの段からはみ出さない）。
+            # 短い段では 1 行の字数が減るので、続きはその段の字数で分け直す。入らない行は数えるだけ。
+            text, first = part.text, True
+            while text:
+                if slot >= len(slots):
+                    lost += len(split_lines(text, full_chars(pt), indent=indent and first))
+                    break
+                lines = split_lines(text, max(1, int(slots[slot][1] / pt)), indent=indent and first)
+                take = min(len(lines), per_dan - line)
+                place(lines[:take], pt, part, index)
+                line += take
+                if line >= per_dan:
+                    slot, line = slot + 1, 0
+                text, first = "".join(lines[take:]), False
+        spare = 0 if slot >= len(slots) else (per_dan - line) + per_dan * (len(slots) - slot - 1)
+        return lost, spare
+
+    # 臨時会の案件の本文は、臨時会の表の上に 1 段で入れる。入りきる低さにする（定例会の本文に場所を残す）
+    rinji_h = 0.0
+    if rinji_parts:
+        rinji_h = g.dan_h_pt
+        height = 11.0 * SHORT_DAN_MIN_CHARS
+        while height < g.dan_h_pt:
+            if flow(rinji_parts, [(0.0, height, 0)], dry=True)[0] == 0:
+                rinji_h = height
+                break
+            height += 11.0
+    rinji_h_mm = rinji_h * 25.4 / 72
+    # 定例会の本文は 1 段ぶんは必ず残す
     lowest = to_box(g, Rect(1, 0, 1, 1))
     lowest = (lowest.y + lowest.h) * 25.4 / 72 + 2
-    top = max(lowest, page_bottom - need)
+    rinji_gap = 2.0 if rinji_parts else 0.0
+    top = max(lowest, page_bottom - rinji_need - rinji_h_mm - rinji_gap - teirei_need)
     title = teirei_title
 
     dans = [d for d in range(1, g.dans)
             if (to_box(g, Rect(d, 0, 1, 1)).y + to_box(g, Rect(d, 0, 1, 1)).h) * 25.4 / 72 <= top - 2]
-    # 本文を入れる段（段の番号, 1 行の高さ pt）。賛否表の上に段の途中まで空いていれば、短い段として使う
-    slots = [(dan, g.dan_h_pt) for dan in dans]
+    # 本文を入れる段。賛否表の上に段の途中まで空いていれば、短い段として使う
+    slots = [(to_box(g, Rect(dan, 0, 1, 1)).y, g.dan_h_pt, dan) for dan in dans]
     short = (dans[-1] + 1) if dans else 1
     if short < g.dans:
-        room = mm2pt(top - 2) - to_box(g, Rect(short, 0, 1, 1)).y
+        short_top = to_box(g, Rect(short, 0, 1, 1)).y
+        room = mm2pt(top - 2) - short_top
         if room >= 11.0 * SHORT_DAN_MIN_CHARS:
-            slots.append((short, room))
+            slots.append((short_top, room, short))
         elif dans:
             # 短い段にするには狭いときは、すぐ上の段を賛否表の見出しの手前まで伸ばし、1 行の字数を増やす
-            longer = mm2pt(top - 2) - to_box(g, Rect(dans[-1], 0, 1, 1)).y
+            longer = mm2pt(top - 2) - slots[-1][0]
             if longer >= g.dan_h_pt + 11.0:
-                slots[-1] = (dans[-1], longer)
-    per_dan = g.lines_per_dan
-    full_chars = lambda pt: max(1, int(g.dan_h_pt / pt))
-    slot, line = 0, 0
-    overflow = 0
-
-    def place(lines, pt, kind, part, index, boxed=False, heading=False, span=0):
-        dan, height = slots[slot]
-        rect = Rect(dan, line, 1, span or len(lines))
-        grid_box = to_box(g, rect)
-        page.items.append(dx.TextBox(Box(grid_box.x, grid_box.y, grid_box.w, height), lines, dx.GOTHIC,
-                                     pt, g.line_pitch_pt, boxed, boxed, kind, True, "左",
-                                     heading and not boxed))
-        placements.append(compose.Placement(part, rect, index))
-
-    for index, part in enumerate(_body_parts(form.get("body", ""))):
-        # 見出しは場所を取りすぎないよう本文に近い大きさにする。区分の囲みだけ 12pt で 2 行分、
-        # 「◎件名」と「質疑」は本文と同じ 11pt の太字で、必要な行数だけ使う。
-        boxed = part.kind == "中見出し" and part.reason in ("【区分】の印", "【会議】の印")
-        heading = part.kind in ("中見出し", "議案")
-        pt = 12.0 if boxed else 11.0
-        indent = part.kind in ("本文", "答弁")
-        if heading:
-            # 見出しは段をまたがない。残りの行に入らなければ次の段の頭へ
-            while slot < len(slots):
-                lines = split_lines(part.text, max(1, int(slots[slot][1] / pt)), indent=indent)
-                span = max(2, len(lines) + 1) if boxed else len(lines)
-                if line + span <= per_dan:
-                    break
-                slot, line = slot + 1, 0
-            if slot >= len(slots):
-                lines = split_lines(part.text, full_chars(pt), indent=indent)
-                overflow += max(2, len(lines) + 1) if boxed else len(lines)
-                continue
-            place(lines, pt, part.kind, part, index, boxed, True, span)
-            line += span
-            if line >= per_dan:
-                slot, line = slot + 1, 0
-            continue
-        # 本文・問・答は、段の終わりで次の段へ続ける（1 つの段からはみ出さない）。
-        # 短い段では 1 行の字数が減るので、続きはその段の字数で分け直す。入らない行は数えるだけ。
-        text, first = part.text, True
-        while text:
-            if slot >= len(slots):
-                overflow += len(split_lines(text, full_chars(pt), indent=indent and first))
-                break
-            lines = split_lines(text, max(1, int(slots[slot][1] / pt)), indent=indent and first)
-            take = min(len(lines), per_dan - line)
-            place(lines[:take], pt, part.kind, part, index)
-            line += take
-            if line >= per_dan:
-                slot, line = slot + 1, 0
-            text, first = "".join(lines[take:]), False
-    free = 0 if slot >= len(slots) else (per_dan - line) + per_dan * (len(slots) - slot - 1)
+                slots[-1] = (slots[-1][0], longer, dans[-1])
+    overflow, free = flow(teirei_parts, slots)
 
     if not blocks:
         _htext(page, _box(15, top, 180, 7), title, 11, font=dx.GOTHIC,
@@ -493,15 +553,25 @@ def _shingi(form: dict, issue: layout.Issue, settings: Settings, g: Geometry) ->
                align="右", name="賛否凡例", warnings=warnings)
         _htext(page, _box(15, top + 13, 180, 45), "設定で議員名簿を入れてください", 12,
                align="中央", border=True, name="賛否表", warnings=warnings)
-    y = top
-    for number_in_page, (title, title_h, table, heights, header_pt) in enumerate(blocks):
-        heading_name = "賛否表見出し" if number_in_page == 0 else f"賛否表見出し{number_in_page + 1}"
+    y = top + (0 if blocks else teirei_need)
+
+    def put_block(number_in_page, block, y):
+        nonlocal table_overflow
+        title, sentence, table, heights, header_pt, _rinji = block
+        suffix = "" if number_in_page == 0 else str(number_in_page + 1)
+        if sentence:
+            y += 1.0
+            # 定例会のまとめ文と同じく枠で囲む。字が線に付かないよう、枠の内側に少し空けて書く
+            _htext(page, _box(15, y, 180, RINJI_SENTENCE_MM - 2.0), "", 1, border=True,
+                   name="臨時会の文の囲み" + suffix, warnings=warnings)
+            _htext(page, _box(16, y + 1.0, 178, RINJI_SENTENCE_MM - 4.0), "　" + sentence, 10.5,
+                   name="臨時会の文" + suffix, warnings=warnings)
+            y += RINJI_SENTENCE_MM - 1.0
         _htext(page, _box(15, y, 180, 7), title, 11, font=dx.GOTHIC,
-               align="中央", name=heading_name, warnings=warnings)
-        if number_in_page == 0:
-            _htext(page, _box(15, y + 7, 180, 5), "○：賛成　　●：反対", 8,
-                   align="右", name="賛否凡例", warnings=warnings)
-        table_top = y + title_h
+               align="中央", name="賛否表見出し" + suffix, warnings=warnings)
+        _htext(page, _box(15, y + 7, 180, 5), "○：賛成　　●：反対", 8,
+               align="右", name="賛否凡例" + suffix, warnings=warnings)
+        table_top = y + 13.0
         table_h = (sum(heights) + 2) * 25.4 / 72
         room_mm = max(0.0, page_bottom - table_top)
         room = mm2pt(room_mm) - header_pt
@@ -515,7 +585,26 @@ def _shingi(form: dict, issue: layout.Issue, settings: Settings, g: Geometry) ->
         if room_mm > 0:
             table.box = _box(15, table_top, 180, min(table_h, room_mm))
             page.items.append(table)
-        y = table_top + table_h
+        return table_top + table_h
+
+    order = {id(block): number for number, block in enumerate(blocks)}
+    for block in teirei_blocks:
+        y = put_block(order[id(block)], block, y)
+    rinji_lost = 0
+    if rinji_parts:
+        # 臨時会の案件の本文（質疑など）。格子の段とは別の高さに置く
+        strip_top = mm2pt(y + rinji_gap)
+        near = min(range(g.dans), key=lambda d: abs(to_box(g, Rect(d, 0, 1, 1)).y - strip_top))
+        room_pt = min(rinji_h, mm2pt(page_bottom - rinji_need) - strip_top)
+        if room_pt >= 11.0 * SHORT_DAN_MIN_CHARS - 1.0:   # mm と pt の行き来の丸めのぶん、少しゆとりを持つ
+            height = rinji_h if room_pt >= rinji_h - 1.0 else room_pt   # 狭められたときは入る高さだけ
+            rinji_lost, _spare = flow(rinji_parts, [(strip_top, height, near)])
+        else:
+            rinji_lost, _spare = flow(rinji_parts, [])
+        y = (strip_top + max(0.0, room_pt)) * 25.4 / 72
+    for block in rinji_blocks:
+        y = put_block(order[id(block)], block, y)
+    overflow += rinji_lost
     if table_overflow:
         warnings.append(f"賛否表が{table_overflow}行（{table_overflow}件ぶん）ページに入りません。件名を短くするか、行を減らしてください。")
     if overflow:
