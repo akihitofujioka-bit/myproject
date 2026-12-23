@@ -603,8 +603,10 @@ def shingi_bill_lines(bills) -> List[List[str]]:
             lines.append("◎" + _text(bill.get("title")))
         if _text(bill.get("description")):
             lines.append(_text(bill.get("description")))
-        if bill.get("questions"):
+        note = [line.strip() for line in str(bill.get("qa_note", "") or "").splitlines() if line.strip()]
+        if bill.get("questions") or note:
             lines.append("質疑")
+            lines.extend(note)   # 質疑の欄の、問・答で始まらない行
             lines.extend(_qa_lines(bill.get("questions", [])))
         output.append(lines)
     return output
@@ -635,6 +637,8 @@ def build_votes(rows: Iterable[dict], members: Iterable[str], chair: str = "") -
                 "result": _text(row.get("result")) or "可決", "marks": marks}
         if row.get("source_title"):   # エクセルにあった元の件名（手直しを当て直すときの目印）
             vote["source_title"] = row["source_title"]
+        if _text(row.get("meeting")):   # 臨時会の議案（紙面では別の表にする）
+            vote["meeting"] = _text(row.get("meeting"))
         output.append(vote)
     return output
 

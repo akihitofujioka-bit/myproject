@@ -97,6 +97,7 @@ class Table:
     v_merge: object = None              # {(行, 列): "restart" か "continue"} 下の行とつなぐセル
     diagonal_cells: object = None       # {(行, 列): (右上の字, 左下の字)} 左上から右下へ斜めの線を引くセル
     word_xml: str = ""                  # Word から読んだ表の XML（そのまま入れる。空ならこちらで表を作る）
+    cell_margin_pt: object = None       # セルの左右の内側の余白(pt)。None は Word の決まり（約 5.4pt）
 
 
 @dataclass
@@ -284,9 +285,14 @@ def _table_xml(table: Table) -> str:
         trpr = (f'<w:trPr><w:trHeight w:val="{twip(height)}" w:hRule="atLeast"/></w:trPr>'
                 if height else "")
         rows.append('<w:tr>' + trpr + "".join(cells) + '</w:tr>')
+    margin = ""
+    if table.cell_margin_pt is not None:
+        side = twip(float(table.cell_margin_pt))
+        margin = (f'<w:tblCellMar><w:left w:w="{side}" w:type="dxa"/>'
+                  f'<w:right w:w="{side}" w:type="dxa"/></w:tblCellMar>')
     return ('<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/>'
             '<w:tblLayout w:type="fixed"/><w:tblBorders>' + borders + '</w:tblBorders>'
-            '</w:tblPr><w:tblGrid>' + grid + '</w:tblGrid>' + "".join(rows) + '</w:tbl>')
+            + margin + '</w:tblPr><w:tblGrid>' + grid + '</w:tblGrid>' + "".join(rows) + '</w:tbl>')
 
 
 def _anchor(idx: int, box: Box, graphic: str, *, behind: bool = False, name: str = "") -> str:

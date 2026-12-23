@@ -393,6 +393,11 @@ def read_votes(path, members, chair) -> Tuple[List[dict], List[dict], List[str]]
         if _is_header_again(row, by_name, names):
             continue   # 臨時会の表に、見出しの行をもう一度書いたとき
         label = _meeting_row(row, member_cols, by_name.get("議決結果"))
+        if label is None and not get("件名"):
+            # 件名が空で「臨時会」と書いた行は、議員の列などに何か入っていても会議の区切りとみなす
+            texts = [str(value).strip() for value in row.values() if "臨時会" in str(value)]
+            if texts:
+                label = meeting_label(texts[0])
         if label is not None:
             meeting, previous_kind = label, ""
             continue
