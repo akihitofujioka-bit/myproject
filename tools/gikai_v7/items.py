@@ -635,6 +635,8 @@ def build_votes(rows: Iterable[dict], members: Iterable[str], chair: str = "") -
                 "result": _text(row.get("result")) or "可決", "marks": marks}
         if row.get("source_title"):   # エクセルにあった元の件名（手直しを当て直すときの目印）
             vote["source_title"] = row["source_title"]
+        if _text(row.get("meeting")):   # 臨時会の議案（紙面では別の表にする）
+            vote["meeting"] = _text(row.get("meeting"))
         output.append(vote)
     return output
 

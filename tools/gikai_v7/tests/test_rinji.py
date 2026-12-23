@@ -141,6 +141,29 @@ class PageTest(unittest.TestCase):
         self.assertEqual([p.part.text for p in heading], ["第１回臨時会"])
 
 
+class SaveKeepsMeetingTest(unittest.TestCase):
+    def test_build_votes_keeps_meeting(self):
+        votes = items.build_votes([_vote("ア"), _vote("イ", "第3回臨時会")], samples.SAMPLE_MEMBERS)
+        self.assertEqual([v.get("meeting", "") for v in votes], ["", "第3回臨時会"])
+
+    def test_two_tables_after_import_and_save(self):
+        # 取り込んで保存したあとの紙面でも、賛否表が定例会と臨時会の 2 つに分かれる（役場で分かれなかった不具合）
+        with tempfile.TemporaryDirectory() as folder:
+            work = edition.Edition.create(Path(folder) / "号", layout.Issue(998, 1, "令和9年1月31日"))
+            work.save_settings(samples.SAMPLE_MEMBERS, samples.SAMPLE_MEMBERS[0])
+            path = votes_xlsx.make_template(Path(folder) / "賛否.xlsx", samples.SAMPLE_MEMBERS,
+                                            samples.SAMPLE_MEMBERS[0])
+            add_rows(path, [["議案", "", "架空条例　他4件", "可決"] + ["○"] * len(samples.SAMPLE_MEMBERS),
+                            ["第3回臨時会（令和８年１０月２１日）"],
+                            ["その他", "", "架空契約他１件", "可決"] + ["○"] * len(samples.SAMPLE_MEMBERS)])
+            data = work.item_data()
+            work.import_votes(path, data)
+            page = next(p for p in work.pages if p["section"] == layout.SHINGI)
+            result = work.compose(page["no"])
+            names = [x.name for x in result.page.items if isinstance(x, dx.Table)]
+        self.assertEqual(names, ["賛否表", "賛否表2"])
+
+
 class AppIndexTest(unittest.TestCase):
     def test_table_row_maps_to_vote(self):
         import importlib.machinery
