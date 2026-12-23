@@ -13,6 +13,7 @@ import compose
 import docx_out as dx
 import ingest
 import layout
+import votes_xlsx
 from grid import Box, Geometry, Rect, mm2pt, split_lines, text_width, to_box
 from settings import Settings
 
@@ -211,6 +212,37 @@ def summary_text(counts, month: Optional[int] = None) -> str:
     return _full_digits(f"{head}では、{detail}の計{total}件の議案等が決まった。")
 
 
+def vote_groups(votes) -> List[tuple]:
+    """賛否を会議ごとに分ける。[(会議の名前, [(元の番号, 賛否), ...]), ...]。定例会（名前は空）が先。"""
+    groups: Dict[str, list] = {}
+    for index, vote in enumerate(votes or []):
+        groups.setdefault(str(vote.get("meeting", "") or "").strip(), []).append((index, vote))
+    order = ([""] if "" in groups else []) + [name for name in groups if name]
+    return [(name, groups[name]) for name in order]
+
+
+def meeting_short(name: str) -> str:
+    """会議の名前から、後ろの（日付）を除く。"""
+    return re.sub(r"[（(][^（()）]*[)）]\s*$", "", str(name or "")).strip()
+
+
+def rinji_summary(votes) -> str:
+    """臨時会ごとに「また、第１回臨時会では、補正予算１件の計１件が決まった。」を作る。"""
+    sentences = []
+    for name, group in vote_groups(votes):
+        if not name:
+            continue
+        counts: Dict[str, int] = {}
+        for _index, vote in group:
+            kind = str(vote.get("kind", "") or "").strip()
+            counts[kind] = counts.get(kind, 0) + votes_xlsx.bill_count(vote.get("title", ""))
+        total = sum(counts.values())
+        detail = "、".join(f"{kind}{count}件" for kind, count in counts.items() if kind)
+        what = f"{detail}の計{total}件" if detail else f"計{total}件の議案等"
+        sentences.append(f"{meeting_short(name)}では、{what}が決まった。")
+    return _full_digits("".join(sentences))
+
+
 def _full_digits(text: str) -> str:
     return str(text).translate(layout.ZEN)
 
@@ -264,7 +296,9 @@ def _body_parts(text: str) -> List[ingest.Part]:
         line = raw.strip()
         if not line:
             continue
-        if line.startswith("【区分】"):
+        if line.startswith("【会議】"):   # 臨時会の案件の前に入れる見出し
+            parts.append(ingest.Part("中見出し", line[4:].strip(), True, "【会議】の印"))
+        elif line.startswith("【区分】"):
             parts.append(ingest.Part("中見出し", line[4:].strip(), True, "【区分】の印"))
         elif line.startswith("◎"):
             parts.append(ingest.Part("議案", line, True, "◎の印"))
@@ -327,6 +361,12 @@ def _vote_table(form: dict, settings: Settings) -> tuple:
     return table, heights, header_pt
 
 
+def _rinji_title(name: str) -> str:
+    """臨時会の賛否表の見出し。「第１回臨時会（11月5日）」→「第１回臨時会議案と賛否（11月5日）」。"""
+    short = meeting_short(name)
+    return short + "議案と賛否" + str(name)[len(short):].strip()
+
+
 def _shingi(form: dict, issue: layout.Issue, settings: Settings, g: Geometry) -> compose.PageResult:
     page, warnings, placements = dx.Page(), [], []
     meeting = form.get("meeting") or meeting_name(issue)
@@ -344,37 +384,36 @@ def _shingi(form: dict, issue: layout.Issue, settings: Settings, g: Geometry) ->
     _htext(page, _box(19, 41, 70, 7), _full_digits(period), 12, bold=True,
            name="会期", warnings=warnings)
     summary = summary_text(form.get("counts", []), layout.TEIREIKAI.get(issue.month))
-    _htext(page, _box(15, 54, 180, 14), "　" + summary if summary else "", 12, border=True,
+    rinji = rinji_summary(form.get("votes", []))
+    if rinji:   # 間にあった臨時会の結果を後ろに足す
+        summary = (summary + "また、" + rinji) if summary else rinji
+    # 臨時会の文を足して 2 行に入らないときは、字を少し小さくする
+    summary_pt = 12.0 if len(_fit_lines("　" + summary, int(mm2pt(180) / 12.0))) <= 2 else 10.5
+    _htext(page, _box(15, 54, 180, 14), "　" + summary if summary else "", summary_pt, border=True,
            name="まとめ文", warnings=warnings)
 
     # 賛否表を先に組み、ページのいちばん下に寄せる。その上に残った段をすべて審議の本文（議案と質疑）に使う。
-    title = f"第{str({3: 1, 6: 2, 9: 3, 12: 4}.get(layout.TEIREIKAI.get(issue.month), 0)).translate(layout.ZEN)}回定例会議案・発議案と賛否"
+    # 臨時会の議案があれば、定例会の表の下に臨時会の表を別に置く（表ごとに見出しを付ける）。
+    number = {3: 1, 6: 2, 9: 3, 12: 4}.get(layout.TEIREIKAI.get(issue.month), 0)
+    teirei_title = f"第{str(number).translate(layout.ZEN)}回定例会議案・発議案と賛否"
     page_bottom = g.page_h_mm - g.margin_bottom_mm
-    summary_bottom = 70.0
     table_overflow = 0
-    table = None
+    blocks = []   # (見出し, 見出しの高さmm, 表, 行の高さ, 見出し行の高さ)
+    groups = vote_groups(form.get("votes", [])) or [("", [])]
     if settings.vote_members:
-        table, heights, header_pt = _vote_table(form, settings)
-        table_h = (sum(heights) + 2) * 25.4 / 72
+        for number_in_page, (name, group) in enumerate(groups):
+            table, heights, header_pt = _vote_table({"votes": [vote for _i, vote in group]}, settings)
+            table.name = "賛否表" if number_in_page == 0 else f"賛否表{number_in_page + 1}"
+            title = teirei_title if not name else _full_digits(_rinji_title(name))
+            blocks.append((title, 13.0 if number_in_page == 0 else 8.0, table, heights, header_pt))
+        need = sum(title_h + (sum(heights) + 2) * 25.4 / 72 for _t, title_h, _tb, heights, _hp in blocks)
     else:
-        table_h = 45.0
-    # 表の見出し（13mm）を含めて、本文の 1 段ぶんは必ず残す
-    lowest_top = to_box(g, Rect(1, 0, 1, 1))
-    lowest_top = (lowest_top.y + lowest_top.h) * 25.4 / 72 + 2 + 13
-    table_top = max(lowest_top, page_bottom - table_h)
-    top = table_top - 13.0
-    if table is not None:
-        table.box = _box(15, table_top, 180, page_bottom - table_top)
-        room = mm2pt(page_bottom - table_top) - header_pt
-        fit_rows = 0
-        for height in heights[1:]:
-            if room < height:
-                break
-            room -= height
-            fit_rows += 1
-        table_overflow = max(0, len(heights) - 1 - fit_rows)
-        if table_overflow:
-            warnings.append(f"賛否表が{table_overflow}行（{table_overflow}件ぶん）ページに入りません。件名を短くするか、行を減らしてください。")
+        need = 13.0 + 45.0
+    # 本文の 1 段ぶんは必ず残す
+    lowest = to_box(g, Rect(1, 0, 1, 1))
+    lowest = (lowest.y + lowest.h) * 25.4 / 72 + 2
+    top = max(lowest, page_bottom - need)
+    title = teirei_title
 
     dans = [d for d in range(1, g.dans)
             if (to_box(g, Rect(d, 0, 1, 1)).y + to_box(g, Rect(d, 0, 1, 1)).h) * 25.4 / 72 <= top - 2]
@@ -383,7 +422,7 @@ def _shingi(form: dict, issue: layout.Issue, settings: Settings, g: Geometry) ->
     for index, part in enumerate(_body_parts(form.get("body", ""))):
         # 見出しは場所を取りすぎないよう本文に近い大きさにする。区分の囲みだけ 12pt で 2 行分、
         # 「◎件名」と「質疑」は本文と同じ 11pt の太字で、必要な行数だけ使う。
-        boxed = part.kind == "中見出し" and part.reason == "【区分】の印"
+        boxed = part.kind == "中見出し" and part.reason in ("【区分】の印", "【会議】の印")
         heading = part.kind in ("中見出し", "議案")
         pt = 12.0 if boxed else 11.0
         chars = max(1, int(g.dan_h_pt / pt))
@@ -420,15 +459,38 @@ def _shingi(form: dict, issue: layout.Issue, settings: Settings, g: Geometry) ->
             rest = rest[take:]
     overflow = max(0, used - capacity)
 
-    _htext(page, _box(15, top, 180, 7), title, 11, font=dx.GOTHIC,
-           align="中央", name="賛否表見出し", warnings=warnings)
-    _htext(page, _box(15, top + 7, 180, 5), "○：賛成　　●：反対", 8,
-           align="右", name="賛否凡例", warnings=warnings)
-    if table is None:
-        _htext(page, _box(15, table_top, 180, 45), "設定で議員名簿を入れてください", 12,
+    if not blocks:
+        _htext(page, _box(15, top, 180, 7), title, 11, font=dx.GOTHIC,
+               align="中央", name="賛否表見出し", warnings=warnings)
+        _htext(page, _box(15, top + 7, 180, 5), "○：賛成　　●：反対", 8,
+               align="右", name="賛否凡例", warnings=warnings)
+        _htext(page, _box(15, top + 13, 180, 45), "設定で議員名簿を入れてください", 12,
                align="中央", border=True, name="賛否表", warnings=warnings)
-    else:
-        page.items.append(table)
+    y = top
+    for number_in_page, (title, title_h, table, heights, header_pt) in enumerate(blocks):
+        heading_name = "賛否表見出し" if number_in_page == 0 else f"賛否表見出し{number_in_page + 1}"
+        _htext(page, _box(15, y, 180, 7), title, 11, font=dx.GOTHIC,
+               align="中央", name=heading_name, warnings=warnings)
+        if number_in_page == 0:
+            _htext(page, _box(15, y + 7, 180, 5), "○：賛成　　●：反対", 8,
+                   align="右", name="賛否凡例", warnings=warnings)
+        table_top = y + title_h
+        table_h = (sum(heights) + 2) * 25.4 / 72
+        room_mm = max(0.0, page_bottom - table_top)
+        room = mm2pt(room_mm) - header_pt
+        fit_rows = 0
+        for height in heights[1:]:
+            if room < height:
+                break
+            room -= height
+            fit_rows += 1
+        table_overflow += max(0, len(heights) - 1 - fit_rows)
+        if room_mm > 0:
+            table.box = _box(15, table_top, 180, min(table_h, room_mm))
+            page.items.append(table)
+        y = table_top + table_h
+    if table_overflow:
+        warnings.append(f"賛否表が{table_overflow}行（{table_overflow}件ぶん）ページに入りません。件名を短くするか、行を減らしてください。")
     if overflow:
         warnings.append(f"審議の本文（案件の説明・質疑）が{overflow}行（約{overflow * g.chars_per_line}字）入りません。"
                         "説明や質疑を短くしてください。")

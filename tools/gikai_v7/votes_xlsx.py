@@ -176,6 +176,8 @@ def make_template(path, members, chair) -> Path:
         _inline_row(8, ("欠席", "採決を欠席")),
         _inline_row(9, ("議長", "採決に加わらない議長")),
         _inline_row(10, ("空欄", "印なし。議長の列は取り込み時に『議長』として扱う")),
+        _inline_row(11, ("臨時会", "定例会の議案の下に「第１回臨時会」と書いた行を入れ、その下に臨時会の議案を書く。"
+                                    "紙面では賛否表が定例会と臨時会の2つに分かれる")),
     ]
     help_sheet = _worksheet(help_rows)
     content_types = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -264,6 +266,59 @@ def _sheet_path(package: zipfile.ZipFile) -> str:
     return target if target.startswith("xl/") else "xl/" + target
 
 
+_KANJI = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def bill_count(title: str) -> int:
+    """件名の後ろの「他4件」も数えた件数（「…の一部改正　他4件」は 5 件）。"""
+    match = re.search(r"他\s*([0-9０-９]+|[一二三四五六七八九十]+)\s*件\s*$", str(title or "").strip())
+    if not match:
+        return 1
+    number = match.group(1).translate(str.maketrans("０１２３４５６７８９", "0123456789"))
+    if number.isdigit():
+        return 1 + int(number)
+    if number == "十":
+        return 11
+    if len(number) == 1:
+        return 1 + _KANJI.get(number, 0)
+    if number.startswith("十"):
+        return 1 + 10 + _KANJI.get(number[1], 0)
+    return 1 + _KANJI.get(number[0], 0) * 10 + (_KANJI.get(number[2], 0) if len(number) > 2 else 0)
+
+
+def meeting_label(text: str) -> str:
+    """「第１回臨時会議案・発議案と賛否（11月5日）」などから、会議の名前「第１回臨時会（11月5日）」を取り出す。"""
+    value = re.sub(r"[ \t\u3000]", "", str(text or ""))
+    match = re.match(r"(.*?臨時会)(.*)$", value)
+    if not match:
+        return value
+    name, rest = match.groups()
+    paren = re.search(r"[（(][^（()）]*[)）]\s*$", rest)
+    return name + (paren.group(0) if paren else "")
+
+
+def _meeting_row(row: Dict[int, str], member_cols, result_col):
+    """議員の印も議決結果も無く、「臨時会」「定例会」と書いた行なら、会議の名前を返す（定例会は空）。"""
+    if any(str(row.get(column, "")).strip() for column in member_cols):
+        return None
+    if result_col is not None and str(row.get(result_col, "")).strip():
+        return None
+    texts = [str(value).strip() for value in row.values() if str(value).strip()]
+    joined = "".join(texts)
+    if "臨時会" in joined:
+        return meeting_label(next(text for text in texts if "臨時会" in text))
+    if "定例会" in joined:
+        return ""
+    return None
+
+
+def _is_header_again(row: Dict[int, str], by_name: dict, names) -> bool:
+    """データの途中にある、見出しと同じ行（議員名が半分以上その列に並ぶ）か。"""
+    same = sum(1 for name in names if name in by_name
+               and _plain(row.get(by_name[name], "")) == _plain(name))
+    return bool(names) and same * 2 >= len(names)
+
+
 def read_votes(path, members, chair) -> Tuple[List[dict], List[dict], List[str]]:
     """xlsx を読み、votes、区分別 counts、止めない注意一覧を返す。"""
     source = Path(path)
@@ -331,8 +386,16 @@ def read_votes(path, members, chair) -> Tuple[List[dict], List[dict], List[str]]
     votes = []
     counts: Dict[str, int] = {}
     previous_kind = ""
+    meeting = ""   # 空は定例会。「第１回臨時会」の行より下は、その臨時会の議案
+    member_cols = [by_name[name] for name in names if name in by_name]
     for row_number, row in zip(numbers[header_index + 1:], rows[header_index + 1:]):
         get = lambda key: row.get(by_name.get(key, -1), "").strip()
+        if _is_header_again(row, by_name, names):
+            continue   # 臨時会の表に、見出しの行をもう一度書いたとき
+        label = _meeting_row(row, member_cols, by_name.get("議決結果"))
+        if label is not None:
+            meeting, previous_kind = label, ""
+            continue
         kind, bill_no, subject, result = (get(key) for key in HEADERS)
         if subject and not kind:
             kind = previous_kind   # 区分のセルが縦につながっている（結合）ときは上の行の区分
@@ -356,8 +419,12 @@ def read_votes(path, members, chair) -> Tuple[List[dict], List[dict], List[str]]
         if all_empty:
             warnings.append(f"{row_number}行目は全員の印が空です。")
         title = f"{bill_no}　{subject}" if bill_no else subject
-        votes.append({"kind": kind, "title": title, "result": result, "marks": marks})
-        counts[kind] = counts.get(kind, 0) + 1
+        vote = {"kind": kind, "title": title, "result": result, "marks": marks}
+        if meeting:
+            vote["meeting"] = meeting
+        else:
+            counts[kind] = counts.get(kind, 0) + bill_count(title)   # まとめ文の件数は定例会の分だけ
+        votes.append(vote)
     if not votes and any(any(row.values()) for row in rows[header_index + 1:]):
         warnings.insert(0, "議案を1件も読めませんでした。エクセルの見出しに「件名」（または「議案・発議案」）と議員名があるか確かめてください。")
     return votes, [{"kind": kind, "count": count} for kind, count in counts.items()], warnings
